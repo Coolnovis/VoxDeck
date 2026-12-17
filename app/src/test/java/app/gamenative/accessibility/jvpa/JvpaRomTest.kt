@@ -46,7 +46,7 @@ class JvpaRomTest {
 
     @Test
     fun bundledSpecsAreWellFormed() {
-        assertEquals(8, JvpaRomSpecs.all.size)
+        assertEquals(9, JvpaRomSpecs.all.size)
         for (spec in JvpaRomSpecs.all) {
             assertTrue(spec.romSubdirs.isNotEmpty())
             assertTrue(spec.extensions.isNotEmpty())
@@ -66,8 +66,8 @@ class JvpaRomTest {
                 assertTrue(subdir in spec.romSubdirs)
             }
         }
-        // Every catalog game has a ROM spec.
-        for (id in listOf("sor1", "sor2", "brucelee", "fireemblem", "pokemon", "sf2turbo", "ffcollection", "dragonball")) {
+        // Every catalog game + live-added tekken collection has a ROM spec.
+        for (id in listOf("sor1", "sor2", "brucelee", "fireemblem", "pokemon", "sf2turbo", "ffcollection", "dragonball", "tekken")) {
             assertTrue("Missing ROM spec for $id", JvpaRomSpecs.forGame(id) != null)
         }
     }
@@ -204,5 +204,39 @@ class JvpaRomTest {
         assertEquals(null, JvpaRom.matchSpec(specs, "Some Game.bin", "00000000"))
         assertEquals(null, JvpaRom.matchSpec(specs, "Some Game.gen", "00000000"))
         assertEquals(null, JvpaRom.matchSpec(specs, "readme.txt", "00000000"))
+    }
+
+    @Test
+    fun ffcollectionAcceptsGbaRomsAndTekkenSpecMatchesRomsDir() {
+        val specs = JvpaRomSpecs.all
+        assertEquals("ffcollection", JvpaRom.matchSpec(specs, "ff5.gba", "7197117E")?.gameId)
+        assertEquals("ffcollection", JvpaRom.matchSpec(specs, "ff6.gba", "D15DEBA5")?.gameId)
+
+        val ffSpec = JvpaRomSpecs.forGame("ffcollection")!!
+        val tekkenSpec = JvpaRomSpecs.forGame("tekken")!!
+        assertEquals(listOf("roms"), tekkenSpec.romSubdirs)
+        assertTrue(tekkenSpec.acceptsExtension("Tekken 3 (USA).chd"))
+
+        val gameFolder = createTempDir("jvpa-ff-rom-test")
+        try {
+            val content = "ff6-test-bytes".toByteArray()
+            val crc = JvpaRom.crc32Hex(content)
+            val customSpec = ffSpec.copy(
+                knownRoms = listOf(JvpaKnownRom(crc, "Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba")),
+            )
+            val placedKnown = JvpaRom.placeRom(customSpec, gameFolder, "ff6-user.gba") {
+                ByteArrayInputStream(content)
+            } as JvpaRomPlacement.Placed
+            assertEquals("Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba", placedKnown.targetName)
+            assertTrue(File(gameFolder, "rom/Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba").isFile)
+
+            val placedCustom = JvpaRom.placeRom(ffSpec, gameFolder, "Final Fantasy V Advance (USA).gba") {
+                ByteArrayInputStream("custom-gba".toByteArray())
+            } as JvpaRomPlacement.Placed
+            assertEquals("Final Fantasy V Advance (USA).gba", placedCustom.targetName)
+            assertTrue(placedCustom.recognized)
+        } finally {
+            gameFolder.deleteRecursively()
+        }
     }
 }

@@ -72,6 +72,7 @@ fun AudiogameManagerTab(
     var filter by rememberSaveable { mutableStateOf(AgmFilter.ALL) }
     var uninstallingRecipeId by remember { mutableStateOf<String?>(null) }
     var pendingUninstall by remember { mutableStateOf<AudiogameRecipe?>(null) }
+    var helpRecipe by remember { mutableStateOf<AudiogameRecipe?>(null) }
     var statusMessage by remember { mutableStateOf("") }
     var installCounter by remember { mutableIntStateOf(0) }
 
@@ -192,6 +193,7 @@ fun AudiogameManagerTab(
                     onInstall = {
                         AudiogameInstallController.startInstall(context, recipe)
                     },
+                    onOpenHelp = { helpRecipe = recipe },
                     onRequestUninstall = { pendingUninstall = recipe },
                 )
             }
@@ -237,6 +239,15 @@ fun AudiogameManagerTab(
             },
         )
     }
+
+    helpRecipe?.let { recipe ->
+        app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+            onDismiss = { helpRecipe = null },
+            gameName = recipe.name,
+            gameId = recipe.id,
+            gameSourceLabel = "Audiogame Manager",
+        )
+    }
 }
 
 @Composable
@@ -248,6 +259,7 @@ private fun AudiogameRecipeCard(
     progressStatus: String?,
     failureMessage: String?,
     onInstall: () -> Unit,
+    onOpenHelp: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
     val typeLabel = when {
@@ -343,6 +355,20 @@ private fun AudiogameRecipeCard(
                         )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenHelp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "Controls and gestures help for ${recipe.name}"
+                    },
+            ) {
+                Text(
+                    text = "Controls & Help",
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
             }
         }
     }

@@ -1,6 +1,8 @@
 package app.gamenative.ui.component
 
+import android.content.Context
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -100,9 +102,14 @@ fun NoExtractOutlinedTextField(
         ?: if (singleLine) KeyboardActions(onDone = { focusManager.clearFocus() })
         else KeyboardActions.Default
 
+    val accessibilityEnabled = remember(view) {
+        val am = view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        am?.isEnabled == true
+    }
+
     // whether this focus may hold an input method connection (and so the soft keyboard). false until A or a tap
-    // when the field was reached by controller / keyboard navigation.
-    val imeAllowed = remember { mutableStateOf(showKeyboardOnFocus) }
+    // when the field was reached by controller / keyboard navigation, unless accessibility services are active.
+    val imeAllowed = remember { mutableStateOf(showKeyboardOnFocus || accessibilityEnabled) }
     val hasFocus = remember { mutableStateOf(false) }
     val editable = enabled && !readOnly
     // a tap on the already focused field
@@ -121,7 +128,7 @@ fun NoExtractOutlinedTextField(
         .padding(RingOutset)
         .onFocusChanged {
             hasFocus.value = it.isFocused
-            if (!it.isFocused) imeAllowed.value = showKeyboardOnFocus
+            if (!it.isFocused) imeAllowed.value = showKeyboardOnFocus || accessibilityEnabled
         }
 
     // A focused Compose text field swallows the D-pad (for cursor movement), which traps controller focus on
@@ -177,7 +184,9 @@ fun NoExtractOutlinedTextField(
                         EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 }
             }
-            if (inputModeManager.inputMode != InputMode.Keyboard || view.isImeVisible()) imeAllowed.value = true
+            if (accessibilityEnabled || inputModeManager.inputMode != InputMode.Keyboard || view.isImeVisible()) {
+                imeAllowed.value = true
+            }
             snapshotFlow { imeAllowed.value }.collectLatest { allowed ->
                 if (allowed) nextHandler.startInputMethod(modifiedRequest)
             }

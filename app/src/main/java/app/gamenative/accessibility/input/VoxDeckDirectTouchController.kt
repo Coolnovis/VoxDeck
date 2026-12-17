@@ -22,6 +22,9 @@ object VoxDeckDirectTouchController {
     private val clientToken = Binder()
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var service: IDirectTouch? = null
 
     @Volatile
@@ -29,6 +32,9 @@ object VoxDeckDirectTouchController {
 
     @Volatile
     private var playPadActive: Boolean = false
+
+    val isConnected: Boolean
+        get() = service != null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -41,18 +47,36 @@ object VoxDeckDirectTouchController {
             service = null
             Timber.i("[VoxDeckDirectTouch] Disconnected from SandFly IDirectTouch")
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            service = null
+            isBound = false
+            Timber.w("[VoxDeckDirectTouch] SandFly IDirectTouch binding died")
+            appContext?.let { runCatching { it.unbindService(this) } }
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            service = null
+            isBound = false
+            Timber.w("[VoxDeckDirectTouch] SandFly IDirectTouch returned null binding")
+            appContext?.let { runCatching { it.unbindService(this) } }
+        }
     }
 
     @Synchronized
     fun bind(context: Context) {
         if (isBound) return
         val ctx = context.applicationContext
+        appContext = ctx
         isBound = try {
             val intent = Intent(SANDFLY_DIRECT_TOUCH_ACTION).setPackage(SANDFLY_PACKAGE)
             ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         } catch (e: Exception) {
             Timber.d(e, "[VoxDeckDirectTouch] SandFly IDirectTouch unavailable")
             false
+        }
+        if (!isBound) {
+            runCatching { ctx.unbindService(connection) }
         }
     }
 

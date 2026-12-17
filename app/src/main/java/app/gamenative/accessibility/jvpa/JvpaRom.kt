@@ -126,12 +126,17 @@ object JvpaRomSpecs {
             ),
         ),
         // Disc images are identified by serial at runtime (Final Fantasy I is
-        // ULES-00986); the collection accepts several games/discs side by side.
+        // ULES-00986), while Final Fantasy V & VI Advance use GBA ROM dumps;
+        // the collection accepts several games/discs side by side.
         JvpaRomSpec(
             gameId = "ffcollection",
             romSubdirs = listOf("rom"),
             mode = JvpaRomMode.ANY,
-            extensions = setOf("iso", "cso", "bin", "cue", "img", "pbp", "chd"),
+            knownRoms = listOf(
+                JvpaKnownRom("7197117E", "Final Fantasy V Advance (Europe) (En,Fr,De,Es,It).gba"),
+                JvpaKnownRom("D15DEBA5", "Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba"),
+            ),
+            extensions = setOf("iso", "cso", "bin", "cue", "img", "pbp", "chd", "m3u", "gba"),
         ),
         // dat/games/{sb1,sb2,hd}/manifest.lua in the Dragon Ball Collection package.
         JvpaRomSpec(
@@ -144,6 +149,13 @@ object JvpaRomSpecs {
                 JvpaKnownRom("F4AB1557", "Dragon Ball Z - Hyper Dimension (Japan).sfc"),
             ),
             extensions = snesExtensions,
+        ),
+        // dat/games/{tk2,tk3}/manifest.lua in the Tekken Collection package (ships roms/).
+        JvpaRomSpec(
+            gameId = "tekken",
+            romSubdirs = listOf("roms"),
+            mode = JvpaRomMode.ANY,
+            extensions = setOf("bin", "cue", "img", "iso", "pbp", "chd", "m3u"),
         ),
     )
 
@@ -262,7 +274,7 @@ object JvpaRom {
                 recognized = known != null
             }
             JvpaRomMode.ANY -> {
-                targetName = sourceName
+                targetName = known?.canonicalName ?: sourceName
                 recognized = true
             }
         }

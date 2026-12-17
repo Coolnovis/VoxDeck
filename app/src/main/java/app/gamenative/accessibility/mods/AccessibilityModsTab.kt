@@ -77,6 +77,7 @@ fun AccessibilityModsTab(
     var refreshTick by remember { mutableIntStateOf(0) }
     var latestVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pendingUninstall by remember { mutableStateOf<Pair<AccessibilityModRecipe, File>?>(null) }
+    var helpTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
 
     fun openExternalUrl(url: String) {
         if (url.isBlank()) return
@@ -295,6 +296,9 @@ fun AccessibilityModsTab(
                             onOpenModRepo = {
                                 openExternalUrl("https://github.com/${recipe.modRepo}")
                             },
+                            onOpenHelp = {
+                                helpTarget = recipe.gameName to recipe.id
+                            },
                         )
                     }
                 }
@@ -375,6 +379,20 @@ fun AccessibilityModsTab(
                                             }
                                         }
                                     }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = { helpTarget = item.name to item.appId },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .semantics {
+                                                contentDescription = "Controls and gestures help for ${item.name}"
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "Controls & Help",
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -448,6 +466,20 @@ fun AccessibilityModsTab(
                                             )
                                         }
                                     }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = { helpTarget = game.name to game.steamAppId?.toString() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics {
+                                            contentDescription = "Controls and gestures help for ${game.name}"
+                                        },
+                                ) {
+                                    Text(
+                                        text = "Controls & Help",
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                 }
                             }
                         }
@@ -545,6 +577,15 @@ fun AccessibilityModsTab(
             },
         )
     }
+
+    helpTarget?.let { (gameName, gameId) ->
+        app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+            onDismiss = { helpTarget = null },
+            gameName = gameName,
+            gameId = gameId,
+            gameSourceLabel = "Accessibility Mods",
+        )
+    }
 }
 
 @Composable
@@ -560,6 +601,7 @@ private fun ModRecipeCard(
     onCheckUpdate: () -> Unit,
     onUninstallMod: () -> Unit,
     onOpenModRepo: () -> Unit,
+    onOpenHelp: () -> Unit,
 ) {
     val gameStatus = when {
         installDir != null -> "Game installed"
@@ -663,6 +705,20 @@ private fun ModRecipeCard(
                         )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenHelp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "Controls and gestures help for ${recipe.gameName}"
+                    },
+            ) {
+                Text(
+                    text = "Controls & Help",
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
             }
         }
     }

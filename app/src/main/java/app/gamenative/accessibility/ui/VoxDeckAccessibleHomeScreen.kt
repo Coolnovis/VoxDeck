@@ -1,6 +1,8 @@
 package app.gamenative.accessibility.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +28,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +53,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.gamenative.BuildConfig
+import app.gamenative.accessibility.input.VoxDeckGestureStore
 import app.gamenative.accessibility.speech.VoxDeckSpeechBridgeServer
 import app.gamenative.accessibility.speech.VoxDeckSpeechRouter
 import app.gamenative.data.GameSource
@@ -119,6 +124,11 @@ fun VoxDeckAccessibleHomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val libraryState by libraryViewModel.state.collectAsStateWithLifecycle()
+    val importState by libraryViewModel.importState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(context) {
+        VoxDeckGestureStore.init(context)
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf(VoxDeckTab.LIBRARY) }
     var sourceFilter by rememberSaveable { mutableStateOf(LibrarySourceFilter.ALL) }
@@ -129,6 +139,9 @@ fun VoxDeckAccessibleHomeScreen(
     var pendingExePickItem by remember { mutableStateOf<LibraryItem?>(null) }
     var pendingExeCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
     var showHelpDialog by rememberSaveable { mutableStateOf(false) }
+    var helpLibraryItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var showGlobalSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var gestureEditorTarget by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var speechTestStatus by remember { mutableStateOf("") }
     var editContainerItem by remember { mutableStateOf<LibraryItem?>(null) }
     var editContainerData by remember { mutableStateOf<ContainerData?>(null) }
@@ -142,6 +155,24 @@ fun VoxDeckAccessibleHomeScreen(
             VoxDeckSpeechRouter.announce("Could not add folder: $reason")
         },
     )
+
+    val safFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            libraryViewModel.importCustomGame(uri, removeOriginal = false)
+            libraryStatusMessage = "Importing local game folder..."
+            VoxDeckSpeechRouter.announce("Importing local game folder")
+        }
+    }
+
+    val launchAddLocalFolder: () -> Unit = {
+        if (BuildConfig.MODERN_ANDROID) {
+            safFolderPicker.launch(null)
+        } else {
+            folderPicker.launchPicker()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -219,6 +250,7 @@ fun VoxDeckAccessibleHomeScreen(
                     searchText = searchText,
                     sourceFilter = sourceFilter,
                     isLoading = libraryState.isLoading,
+                    importState = importState,
                     uninstallingAppId = uninstallingAppId,
                     statusMessage = libraryStatusMessage,
                     onSearchChange = { query ->
@@ -226,7 +258,7 @@ fun VoxDeckAccessibleHomeScreen(
                         libraryViewModel.onSearchQuery(query)
                     },
                     onFilterChange = { sourceFilter = it },
-                    onAddLocalFolder = { folderPicker.launchPicker() },
+                    onAddLocalFolder = launchAddLocalFolder,
                     onRefresh = {
                         libraryViewModel.onRefresh()
                         VoxDeckSpeechRouter.announce("Refreshing library")
@@ -292,6 +324,20 @@ fun VoxDeckAccessibleHomeScreen(
                             }
                         }
                     },
+                    onOpenHelp = { item -> helpLibraryItem = item },
+                    onEditGestures = { item ->
+                        val folder = if (item.gameSource == GameSource.CUSTOM_GAME) {
+                            CustomGameScanner.getFolderPathFromAppId(item.appId)
+                        } else {
+                            null
+                        }
+                        val key = VoxDeckGestureStore.canonicalGameKey(
+                            gameId = item.appId,
+                            gameName = item.name,
+                            installLocation = folder,
+                        )
+                        gestureEditorTarget = key to item.name.ifBlank { item.appId }
+                    },
                     onRequestUninstall = { item -> pendingUninstallItem = item },
                 )
 
@@ -302,7 +348,7 @@ fun VoxDeckAccessibleHomeScreen(
                     onGameUninstalled = {
                         libraryViewModel.onRefresh()
                     },
-                    onAddManualFolder = { folderPicker.launchPicker() },
+                    onAddManualFolder = launchAddLocalFolder,
                 )
 
                 VoxDeckTab.JVPA_GAMES -> app.gamenative.accessibility.jvpa.JvpaSubmenuScreen(
@@ -312,7 +358,7 @@ fun VoxDeckAccessibleHomeScreen(
                     onGameUninstalled = {
                         libraryViewModel.onRefresh()
                     },
-                    onAddManualFolder = { folderPicker.launchPicker() },
+                    onAddManualFolder = launchAddLocalFolder,
                 )
 
                 VoxDeckTab.ACCESSIBILITY_MODS -> app.gamenative.accessibility.mods.AccessibilityModsTab(
@@ -338,6 +384,8 @@ fun VoxDeckAccessibleHomeScreen(
                     onSignInAmazon = { context.startActivity(Intent(context, AmazonOAuthActivity::class.java)) },
                     onOpenDownloads = onDownloadsClick,
                     onOpenSettings = { onNavigateRoute(PluviaScreen.Settings.route) },
+                    onOpenGlobalSettings = { showGlobalSettingsDialog = true },
+                    onOpenGlobalGestures = { gestureEditorTarget = null to null },
                     onOpenHelp = { showHelpDialog = true },
                     speechTestStatus = speechTestStatus,
                     onTestSpeech = {
@@ -464,6 +512,50 @@ fun VoxDeckAccessibleHomeScreen(
         )
     }
 
+    helpLibraryItem?.let { item ->
+        val folderPath = remember(item.appId) {
+            if (item.gameSource == GameSource.CUSTOM_GAME) {
+                CustomGameScanner.getFolderPathFromAppId(item.appId)
+            } else {
+                null
+            }
+        }
+        val gameTitle = item.name.ifBlank { item.appId }
+        val canonicalKey = remember(item.appId, gameTitle, folderPath) {
+            VoxDeckGestureStore.canonicalGameKey(
+                gameId = item.appId,
+                gameName = gameTitle,
+                installLocation = folderPath,
+            )
+        }
+        VoxDeckHelpDialog(
+            onDismiss = { helpLibraryItem = null },
+            gameName = gameTitle,
+            gameId = item.appId,
+            installLocation = folderPath,
+            onEditGestures = {
+                helpLibraryItem = null
+                gestureEditorTarget = canonicalKey to gameTitle
+            },
+        )
+    }
+
+    if (showGlobalSettingsDialog) {
+        VoxDeckGlobalSettingsDialog(
+            onDismiss = { showGlobalSettingsDialog = false },
+            libraryItems = libraryState.appInfoList,
+            onOpenAdvancedSettings = { onNavigateRoute(PluviaScreen.Settings.route) },
+        )
+    }
+
+    gestureEditorTarget?.let { (gKey, gTitle) ->
+        VoxDeckGestureEditorDialog(
+            gameKey = gKey,
+            gameTitle = gTitle,
+            onDismiss = { gestureEditorTarget = null },
+        )
+    }
+
     pendingExePickItem?.let { item ->
         val displayName = item.name.ifBlank { item.appId }
         AlertDialog(
@@ -528,6 +620,7 @@ private fun AccessibleLibraryTab(
     searchText: String,
     sourceFilter: LibrarySourceFilter,
     isLoading: Boolean,
+    importState: LibraryViewModel.CustomGameImportState,
     uninstallingAppId: String?,
     statusMessage: String,
     onSearchChange: (String) -> Unit,
@@ -537,6 +630,8 @@ private fun AccessibleLibraryTab(
     onPlay: (LibraryItem) -> Unit,
     onOpenContainer: (LibraryItem) -> Unit,
     onEditContainer: (LibraryItem) -> Unit,
+    onOpenHelp: (LibraryItem) -> Unit,
+    onEditGestures: (LibraryItem) -> Unit,
     onRequestUninstall: (LibraryItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -608,6 +703,23 @@ private fun AccessibleLibraryTab(
             }
         }
 
+        if (importState.isImporting) {
+            val prog = importState.progress
+            val importText = if (prog != null) {
+                val mb = prog.copiedBytes / (1024 * 1024)
+                "Importing local game folder ($mb MB copied, file: ${prog.currentFile})..."
+            } else {
+                "Importing local game folder..."
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = importText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
         if (statusMessage.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -646,6 +758,8 @@ private fun AccessibleLibraryTab(
                         onPlay = { onPlay(item) },
                         onOpenContainer = { onOpenContainer(item) },
                         onEditContainer = { onEditContainer(item) },
+                        onOpenHelp = { onOpenHelp(item) },
+                        onEditGestures = { onEditGestures(item) },
                         onUninstall = { onRequestUninstall(item) },
                     )
                 }
@@ -662,6 +776,8 @@ private fun AccessibleLibraryGameCard(
     onPlay: () -> Unit,
     onOpenContainer: () -> Unit,
     onEditContainer: () -> Unit,
+    onOpenHelp: () -> Unit,
+    onEditGestures: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     val sourceLabel = when (item.gameSource) {
@@ -699,6 +815,8 @@ private fun AccessibleLibraryGameCard(
                     customActions = buildList {
                         add(CustomAccessibilityAction("Open container") { onOpenContainer(); true })
                         add(CustomAccessibilityAction("Edit container") { onEditContainer(); true })
+                        add(CustomAccessibilityAction("Controls & Help") { onOpenHelp(); true })
+                        add(CustomAccessibilityAction("Edit gestures") { onEditGestures(); true })
                         if (canLaunchInstalled) {
                             add(CustomAccessibilityAction("Uninstall") { onUninstall(); true })
                         }
@@ -769,6 +887,40 @@ private fun AccessibleLibraryGameCard(
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenHelp,
+                    enabled = !anyUninstallBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Controls and gestures help for ${item.name}"
+                        },
+                ) {
+                    Text(
+                        text = "Controls & Help",
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+                OutlinedButton(
+                    onClick = onEditGestures,
+                    enabled = !anyUninstallBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Edit gestures for ${item.name}"
+                        },
+                ) {
+                    Text(
+                        text = "Edit Gestures",
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
             if (canLaunchInstalled) {
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
@@ -836,6 +988,8 @@ private fun AccessibleStoresAndSettingsTab(
     onSignInAmazon: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGlobalSettings: () -> Unit,
+    onOpenGlobalGestures: () -> Unit,
     onOpenHelp: () -> Unit,
     speechTestStatus: String,
     onTestSpeech: () -> Unit,
@@ -885,6 +1039,16 @@ private fun AccessibleStoresAndSettingsTab(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { heading() },
             )
+        }
+        item {
+            Button(onClick = onOpenGlobalSettings, modifier = Modifier.fillMaxWidth()) {
+                Text("VoxDeck Global Settings")
+            }
+        }
+        item {
+            OutlinedButton(onClick = onOpenGlobalGestures, modifier = Modifier.fillMaxWidth()) {
+                Text("Gesture Editor (Global & Per-Game)")
+            }
         }
         item {
             var preferredBackend by remember { mutableStateOf(VoxDeckSpeechRouter.preferredBackend) }

@@ -271,7 +271,7 @@ object VoxDeckSpeechBridgeServer {
         }
 
         val hasRateOrVol = json.has("rate") || json.has("volume")
-        val rate = json.optDouble("rate", VoxDeckSpeechRouter.speechRate.toDouble()).toFloat()
+        val rate = json.optDouble("rate", 1.0).toFloat()
         val volume = json.optDouble("volume", VoxDeckSpeechRouter.speechVolume.toDouble()).toFloat()
 
         fun dispatchSpeak(text: String, interrupt: Boolean) {

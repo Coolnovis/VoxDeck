@@ -3347,6 +3347,9 @@ fun XServerScreen(
                     },
                 )
             },
+            gameName = container.name,
+            gameId = appId,
+            installLocation = container.drives?.let { app.gamenative.utils.ContainerUtils.getADrivePath(it) },
         )
 
         QuickMenu(

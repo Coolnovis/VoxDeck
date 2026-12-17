@@ -275,12 +275,10 @@ fun UserLoginScreen(
                 } else if (userLoginState.isQrFailed) {
                     viewModel.onQrRetry()
                 }
-            } else if (userLoginState.loginResult == LoginResult.Failed) {
-                if (userLoginState.lastTwoFactorMethod == "steam_guard") {
-                    viewModel.onCredentialLogin()
-                } else {
-                    viewModel.useGuardTotp()
-                }
+            } else if (userLoginState.loginResult == LoginResult.Failed &&
+                userLoginState.lastTwoFactorMethod != "steam_guard"
+            ) {
+                viewModel.useGuardTotp()
             }
         }
     }
