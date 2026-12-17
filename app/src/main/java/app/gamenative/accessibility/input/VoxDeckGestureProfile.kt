@@ -750,34 +750,36 @@ object VoxDeckGestureConfigCodec {
         return obj
     }
 
-    private fun decodeAction(obj: JSONObject): GestureAction? = when (obj.optString("type")) {
-        "builtin" -> {
-            val action = BuiltInAction.fromId(obj.optString("id")) ?: return null
-            GestureAction.BuiltIn(action)
-        }
-        "key" -> {
-            val key = obj.optString("key")
-            if (GestureAction.resolveXKeycode(key) == null) return null
-            GestureAction.KeyTap(
-                keycodeName = key,
-                holdWhileSwiped = obj.optBoolean("hold", false),
-            )
-        }
-        "chord" -> {
-            val key = obj.optString("key")
-            if (GestureAction.resolveXKeycode(key) == null) return null
-            val modsArray = obj.optJSONArray("mods")
-            val mods = mutableListOf<String>()
-            if (modsArray != null) {
-                for (i in 0 until modsArray.length()) {
-                    val mod = modsArray.optString(i)
-                    if (GestureAction.resolveXKeycode(mod) != null) {
-                        mods.add(mod)
+    private fun decodeAction(obj: JSONObject): GestureAction? {
+        return when (obj.optString("type")) {
+            "builtin" -> {
+                val action = BuiltInAction.fromId(obj.optString("id")) ?: return null
+                GestureAction.BuiltIn(action)
+            }
+            "key" -> {
+                val key = obj.optString("key")
+                if (GestureAction.resolveXKeycode(key) == null) return null
+                GestureAction.KeyTap(
+                    keycodeName = key,
+                    holdWhileSwiped = obj.optBoolean("hold", false),
+                )
+            }
+            "chord" -> {
+                val key = obj.optString("key")
+                if (GestureAction.resolveXKeycode(key) == null) return null
+                val modsArray = obj.optJSONArray("mods")
+                val mods = mutableListOf<String>()
+                if (modsArray != null) {
+                    for (i in 0 until modsArray.length()) {
+                        val mod = modsArray.optString(i)
+                        if (GestureAction.resolveXKeycode(mod) != null) {
+                            mods.add(mod)
+                        }
                     }
                 }
+                GestureAction.KeyChord(modifierNames = mods, keycodeName = key)
             }
-            GestureAction.KeyChord(modifierNames = mods, keycodeName = key)
+            else -> null
         }
-        else -> null
     }
 }
