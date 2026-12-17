@@ -72,6 +72,7 @@ fun LinuxGamesTab(
 
     var activeWebGame by remember { mutableStateOf<LinuxGameRecipe?>(null) }
     var pendingUninstall by remember { mutableStateOf<LinuxGameRecipe?>(null) }
+    var helpRecipe by remember { mutableStateOf<LinuxGameRecipe?>(null) }
     var activeSession by remember { mutableStateOf<LinuxNativeRuntime.RunningSession?>(null) }
     val consoleLines = remember { mutableStateListOf<String>() }
     var consoleInput by remember { mutableStateOf("") }
@@ -261,6 +262,7 @@ fun LinuxGamesTab(
                             }
                         }
                     },
+                    onOpenHelp = { helpRecipe = recipe },
                     onRequestUninstall = { pendingUninstall = recipe },
                 )
             }
@@ -357,6 +359,15 @@ fun LinuxGamesTab(
             },
         )
     }
+
+    helpRecipe?.let { recipe ->
+        app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+            onDismiss = { helpRecipe = null },
+            gameName = recipe.name,
+            gameId = recipe.id,
+            gameSourceLabel = if (recipe.isWebGame) "Linux Web Game" else "Linux Games",
+        )
+    }
 }
 
 @Composable
@@ -371,6 +382,7 @@ private fun LinuxGameCard(
     onOpenAgm: () -> Unit,
     onInstall: () -> Unit,
     onRunNative: () -> Unit,
+    onOpenHelp: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
     val archText = recipe.arch.joinToString(", ")
@@ -524,6 +536,20 @@ private fun LinuxGameCard(
                         }
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenHelp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "Controls and gestures help for ${recipe.name}"
+                    },
+            ) {
+                Text(
+                    text = "Controls & Help",
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
             }
         }
     }

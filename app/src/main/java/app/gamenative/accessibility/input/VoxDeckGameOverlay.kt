@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -36,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,11 +47,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -56,9 +59,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.gamenative.accessibility.ocr.VoxDeckScreenText
 import app.gamenative.accessibility.speech.VoxDeckSpeechBridgeServer
 import app.gamenative.accessibility.speech.VoxDeckSpeechRouter
+import app.gamenative.accessibility.ui.VoxDeckGestureEditorDialog
+import app.gamenative.accessibility.ui.VoxDeckGlobalSettingsDialog
+import app.gamenative.accessibility.ui.VoxDeckHelpDialog
 import com.winlator.xserver.XKeycode
 import com.winlator.xserver.XServer
 import kotlinx.coroutines.delay
@@ -68,9 +75,10 @@ import kotlinx.coroutines.launch
  * Accessible overlay mounted on top of XServerScreen whenever a game is running.
  *
  * Layout:
- *  - Top bar (48dp): ALWAYS Explore by Touch (Pause Menu, Type Text, Repeat Speech).
+ *  - Top bar (48dp): ALWAYS Explore by Touch (Pause Menu, Type Text, Read Screen, Repeat Speech).
  *  - Main area below top bar: Direct Touch Play Pad (R.id.dev_nvgt_direct_touch_region)
- *    when in Gesture or JRPG Tactile mode, or hidden in Physical Keyboard Only mode.
+ *    when in Gesture or JRPG Tactile mode, Explore-by-Touch button grid in Accessible Buttons
+ *    mode, or hidden in Physical Keyboard Only mode.
  */
 @Composable
 fun VoxDeckGameOverlay(
@@ -82,6 +90,9 @@ fun VoxDeckGameOverlay(
     onShowPauseDialogChange: ((Boolean) -> Unit)? = null,
     lowLatencyAudioEnabled: Boolean = true,
     onToggleLowLatencyAudio: (() -> Unit)? = null,
+    gameName: String? = null,
+    gameId: String? = null,
+    installLocation: String? = null,
 ) {
     val context = LocalContext.current
     val accessibilityEnabled = remember(context) {
@@ -89,8 +100,29 @@ fun VoxDeckGameOverlay(
         am?.isEnabled == true
     }
 
+    DisposableEffect(context) {
+        VoxDeckSpeechRouter.init(context)
+        VoxDeckGestureStore.init(context)
+        VoxDeckDirectTouchController.bind(context)
+        onDispose {
+            VoxDeckDirectTouchController.unbind(context)
+        }
+    }
+
+    val gestureConfig by VoxDeckGestureStore.configFlow.collectAsStateWithLifecycle()
+    val canonicalGameKey = remember(gameId, gameName, installLocation) {
+        VoxDeckGestureStore.canonicalGameKey(gameId, gameName, installLocation)
+    }
+    val resolvedProfile = remember(gestureConfig, gameId, gameName, installLocation) {
+        VoxDeckGestureStore.resolve(gameId, gameName, installLocation)
+    }
+
     var overlayEnabled by remember { mutableStateOf(accessibilityEnabled) }
-    var padMode by remember { mutableStateOf(VoxDeckPlayPadView.PadMode.GESTURE) }
+    var padMode by remember(canonicalGameKey) { mutableStateOf(resolvedProfile.padMode) }
+    LaunchedEffect(resolvedProfile.padMode) {
+        padMode = resolvedProfile.padMode
+    }
+
     var preferredBackend by remember { mutableStateOf(VoxDeckSpeechRouter.preferredBackend) }
     var internalShowPauseDialog by remember { mutableStateOf(false) }
     val pauseDialogVisible = if (onShowPauseDialogChange != null) showPauseDialog else internalShowPauseDialog
@@ -104,11 +136,14 @@ fun VoxDeckGameOverlay(
     var showTextDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showGestureEditorDialog by remember { mutableStateOf(false) }
     var showScreenTextDialog by remember { mutableStateOf(false) }
     var screenTextBusy by remember { mutableStateOf(false) }
     var screenTextResult by remember { mutableStateOf<VoxDeckScreenText.Result?>(null) }
     val hostView = LocalView.current
     val scope = rememberCoroutineScope()
+
     // Captures the game surface (never VoxDeck's overlay) and recognises its text, then shows it.
     val readScreenText: () -> Unit = {
         if (!screenTextBusy) {
@@ -121,6 +156,7 @@ fun VoxDeckGameOverlay(
             }
         }
     }
+    val latestReadScreenText by rememberUpdatedState(readScreenText)
 
     val keySink = remember(xServerProvider) {
         VoxDeckXServerKeySink(
@@ -133,25 +169,37 @@ fun VoxDeckGameOverlay(
                 showTextDialog = true
                 VoxDeckSpeechRouter.announce("Type text to game")
             },
+            onReadScreenTextCallback = {
+                latestReadScreenText()
+            },
+            onOpenSpeechHistoryCallback = {
+                showHistoryDialog = true
+            },
+            onCyclePadModeCallback = {
+                val modes = VoxDeckPlayPadView.PadMode.entries
+                val next = modes[(padMode.ordinal + 1) % modes.size]
+                padMode = next
+                VoxDeckSpeechRouter.announce("Input mode: ${next.label}")
+            },
         )
     }
 
-    val shouldUseDirectTouch = overlayEnabled &&
-        padMode != VoxDeckPlayPadView.PadMode.KEYBOARD_ONLY &&
-        !isGameNativeMenuOpen &&
-        !pauseDialogVisible &&
-        !showTextDialog &&
-        !showHistoryDialog &&
-        !showHelpDialog &&
-        !showScreenTextDialog
+    val anyDialogOpen = isGameNativeMenuOpen ||
+        pauseDialogVisible ||
+        showTextDialog ||
+        showHistoryDialog ||
+        showHelpDialog ||
+        showScreenTextDialog ||
+        showSettingsDialog ||
+        showGestureEditorDialog
 
-    DisposableEffect(context) {
-        VoxDeckSpeechRouter.init(context)
-        VoxDeckDirectTouchController.bind(context)
-        onDispose {
-            VoxDeckDirectTouchController.unbind(context)
-        }
-    }
+    val shouldUseDirectTouch = overlayEnabled &&
+        (padMode == VoxDeckPlayPadView.PadMode.GESTURE || padMode == VoxDeckPlayPadView.PadMode.JRPG_TACTILE) &&
+        !anyDialogOpen
+
+    val showAccessibleButtons = overlayEnabled &&
+        padMode == VoxDeckPlayPadView.PadMode.ACCESSIBLE_BUTTONS &&
+        !anyDialogOpen
 
     LaunchedEffect(shouldUseDirectTouch) {
         VoxDeckDirectTouchController.setPlayPadActive(shouldUseDirectTouch)
@@ -234,8 +282,8 @@ fun VoxDeckGameOverlay(
                 }
             }
 
-            // Direct Touch Play Pad region (strictly below the accessible top bar)
             if (shouldUseDirectTouch) {
+                // Direct Touch Play Pad region (strictly below the accessible top bar)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -246,15 +294,30 @@ fun VoxDeckGameOverlay(
                         factory = { ctx ->
                             VoxDeckPlayPadView(ctx).apply {
                                 this.mode = padMode
+                                this.resolvedProfile = resolvedProfile
                                 this.keySink = keySink
                             }
                         },
                         update = { view ->
                             view.mode = padMode
+                            view.resolvedProfile = resolvedProfile
                             view.keySink = keySink
                         },
                     )
                 }
+            } else if (showAccessibleButtons) {
+                AccessibleButtonsPad(
+                    gameTitle = gameName,
+                    resolvedProfile = resolvedProfile,
+                    keySink = keySink,
+                    onOpenPauseMenu = { setPauseDialogVisible(true) },
+                    onOpenTextEntry = { showTextDialog = true },
+                    onReadScreenText = readScreenText,
+                    onOpenHistory = { showHistoryDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
             }
         }
     }
@@ -265,6 +328,7 @@ fun VoxDeckGameOverlay(
             preferredBackend = preferredBackend,
             overlayEnabled = overlayEnabled,
             lowLatencyAudioEnabled = lowLatencyAudioEnabled,
+            gameTitle = gameName,
             onToggleLowLatencyAudio = onToggleLowLatencyAudio,
             onSelectMode = { nextMode ->
                 padMode = nextMode
@@ -279,6 +343,14 @@ fun VoxDeckGameOverlay(
                 preferredBackend = next
                 VoxDeckSpeechRouter.setPreferredBackend(context, next)
                 VoxDeckSpeechRouter.announce("Speech output: ${next.label}")
+            },
+            onEditGameGestures = {
+                setPauseDialogVisible(false)
+                showGestureEditorDialog = true
+            },
+            onOpenVoxDeckSettings = {
+                setPauseDialogVisible(false)
+                showSettingsDialog = true
             },
             onOpenTextEntry = {
                 setPauseDialogVisible(false)
@@ -357,9 +429,194 @@ fun VoxDeckGameOverlay(
     }
 
     if (showHelpDialog) {
-        app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+        VoxDeckHelpDialog(
             onDismiss = { showHelpDialog = false },
+            gameName = gameName,
+            gameId = gameId,
+            installLocation = installLocation,
+            resolvedGestureProfile = resolvedProfile,
+            onEditGestures = {
+                showHelpDialog = false
+                showGestureEditorDialog = true
+            },
         )
+    }
+
+    if (showGestureEditorDialog) {
+        VoxDeckGestureEditorDialog(
+            gameKey = canonicalGameKey,
+            gameTitle = gameName,
+            onDismiss = { showGestureEditorDialog = false },
+            onSaved = {
+                padMode = VoxDeckGestureStore.resolve(gameId, gameName, installLocation).padMode
+            },
+        )
+    }
+
+    if (showSettingsDialog) {
+        VoxDeckGlobalSettingsDialog(
+            onDismiss = {
+                showSettingsDialog = false
+                preferredBackend = VoxDeckSpeechRouter.preferredBackend
+            },
+            currentGameKey = canonicalGameKey,
+            currentGameTitle = gameName,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccessibleButtonsPad(
+    gameTitle: String?,
+    resolvedProfile: ResolvedGestureProfile,
+    keySink: VoxDeckXServerKeySink,
+    onOpenPauseMenu: () -> Unit,
+    onOpenTextEntry: () -> Unit,
+    onReadScreenText: () -> Unit,
+    onOpenHistory: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val mappedKeyActions = remember(resolvedProfile) {
+        val ignored = setOf(
+            XKeycode.KEY_UP.name,
+            XKeycode.KEY_DOWN.name,
+            XKeycode.KEY_LEFT.name,
+            XKeycode.KEY_RIGHT.name,
+        )
+        val collected = linkedMapOf<String, GestureAction>()
+        GestureTrigger.entries.forEach { trigger ->
+            val action = resolvedProfile.actionFor(trigger)
+            when (action) {
+                is GestureAction.KeyTap -> {
+                    if (action.keycodeName !in ignored) {
+                        val clean = action.copy(holdWhileSwiped = false)
+                        collected.putIfAbsent(clean.displayLabel(), clean)
+                    }
+                }
+                is GestureAction.KeyChord -> {
+                    collected.putIfAbsent(action.displayLabel(), action)
+                }
+                is GestureAction.BuiltIn -> Unit
+            }
+        }
+        if (collected.isEmpty()) {
+            listOf(
+                GestureAction.KeyTap(XKeycode.KEY_ENTER.name),
+                GestureAction.KeyTap(XKeycode.KEY_SPACE.name),
+                GestureAction.KeyTap(XKeycode.KEY_ESC.name),
+                GestureAction.KeyTap(XKeycode.KEY_TAB.name),
+            )
+        } else {
+            collected.values.toList()
+        }
+    }
+
+    Surface(
+        color = Color(0xCC0D1117),
+        modifier = modifier,
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            Text(
+                text = "Accessible Controls${gameTitle?.let { ": $it" }.orEmpty()}",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "Explore-by-Touch button pad for TalkBack and screen readers (${resolvedProfile.sourceLabel}).",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFB8C4D4),
+            )
+
+            Text(
+                text = "Directional Pad",
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                modifier = Modifier.semantics { heading() },
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = { keySink.tapKey(XKeycode.KEY_UP) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Up") }
+                Button(
+                    onClick = { keySink.tapKey(XKeycode.KEY_DOWN) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Down") }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = { keySink.tapKey(XKeycode.KEY_LEFT) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Left") }
+                Button(
+                    onClick = { keySink.tapKey(XKeycode.KEY_RIGHT) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Right") }
+            }
+
+            Text(
+                text = "Game Keys",
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                modifier = Modifier.semantics { heading() },
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                mappedKeyActions.forEach { action ->
+                    OutlinedButton(
+                        onClick = {
+                            when (action) {
+                                is GestureAction.KeyTap ->
+                                    GestureAction.resolveXKeycode(action.keycodeName)?.let { keySink.tapKey(it) }
+                                is GestureAction.KeyChord -> {
+                                    val kc = GestureAction.resolveXKeycode(action.keycodeName)
+                                    val mods = action.modifierNames.mapNotNull { GestureAction.resolveXKeycode(it) }
+                                    if (kc != null) keySink.tapChord(mods, kc)
+                                }
+                                is GestureAction.BuiltIn -> Unit
+                            }
+                        },
+                    ) {
+                        Text(action.displayLabel(), color = Color.White)
+                    }
+                }
+            }
+
+            Text(
+                text = "VoxDeck Tools",
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                modifier = Modifier.semantics { heading() },
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(onClick = onOpenTextEntry) { Text("Type Text", color = Color.White) }
+                OutlinedButton(onClick = onReadScreenText) { Text("Read Screen", color = Color.White) }
+                OutlinedButton(onClick = { VoxDeckSpeechRouter.repeatLast() }) { Text("Repeat Speech", color = Color.White) }
+                OutlinedButton(onClick = onOpenHistory) { Text("Speech History", color = Color.White) }
+                OutlinedButton(onClick = onOpenPauseMenu) { Text("VoxDeck Menu", color = Color.White) }
+            }
+        }
     }
 }
 
@@ -369,9 +626,12 @@ private fun VoxDeckPauseDialog(
     preferredBackend: VoxDeckSpeechRouter.PreferredBackend,
     overlayEnabled: Boolean,
     lowLatencyAudioEnabled: Boolean,
+    gameTitle: String?,
     onToggleLowLatencyAudio: (() -> Unit)?,
     onSelectMode: (VoxDeckPlayPadView.PadMode) -> Unit,
     onToggleSpeechBackend: () -> Unit,
+    onEditGameGestures: () -> Unit,
+    onOpenVoxDeckSettings: () -> Unit,
     onOpenTextEntry: () -> Unit,
     onRepeatSpeech: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -414,6 +674,12 @@ private fun VoxDeckPauseDialog(
                 }
                 Button(onClick = onReadScreenText, modifier = Modifier.fillMaxWidth()) {
                     Text("Read Screen Text")
+                }
+                OutlinedButton(onClick = onEditGameGestures, modifier = Modifier.fillMaxWidth()) {
+                    Text("Edit Gestures${gameTitle?.takeIf { it.isNotBlank() }?.let { " for $it" } ?: " for This Game"}")
+                }
+                OutlinedButton(onClick = onOpenVoxDeckSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("VoxDeck Global Settings")
                 }
                 OutlinedButton(onClick = onToggleSpeechBackend, modifier = Modifier.fillMaxWidth()) {
                     Text("Speech: ${preferredBackend.label}")

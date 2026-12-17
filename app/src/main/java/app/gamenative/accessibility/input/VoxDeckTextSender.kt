@@ -3,7 +3,6 @@ package app.gamenative.accessibility.input
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyCharacterMap
-import android.view.KeyEvent
 import com.winlator.xserver.XKeycode
 import com.winlator.xserver.XServer
 
@@ -15,6 +14,9 @@ class VoxDeckXServerKeySink(
     private val onRepeatSpeechCallback: () -> Unit,
     private val onOpenMenuCallback: () -> Unit,
     private val onOpenTextEntryCallback: () -> Unit = {},
+    private val onReadScreenTextCallback: () -> Unit = {},
+    private val onOpenSpeechHistoryCallback: () -> Unit = {},
+    private val onCyclePadModeCallback: () -> Unit = {},
 ) : VoxDeckPlayPadView.KeySink {
 
     private val handler = Handler(Looper.getMainLooper())
@@ -35,13 +37,21 @@ class VoxDeckXServerKeySink(
     }
 
     override fun tapChord(modifier: XKeycode, keycode: XKeycode, holdMs: Long) {
+        tapChord(listOf(modifier), keycode, holdMs)
+    }
+
+    override fun tapChord(modifiers: List<XKeycode>, keycode: XKeycode, holdMs: Long) {
+        if (modifiers.isEmpty()) {
+            tapKey(keycode, holdMs)
+            return
+        }
         val xServer = xServerProvider() ?: return
-        xServer.injectKeyPress(modifier)
+        modifiers.forEach { mod -> xServer.injectKeyPress(mod) }
         xServer.injectKeyPress(keycode)
         handler.postDelayed(
             {
                 xServer.injectKeyRelease(keycode)
-                xServer.injectKeyRelease(modifier)
+                modifiers.asReversed().forEach { mod -> xServer.injectKeyRelease(mod) }
             },
             holdMs,
         )
@@ -52,6 +62,12 @@ class VoxDeckXServerKeySink(
     override fun onOpenPauseMenu() = onOpenMenuCallback()
 
     override fun onOpenTextEntry() = onOpenTextEntryCallback()
+
+    override fun onReadScreenText() = onReadScreenTextCallback()
+
+    override fun onOpenSpeechHistory() = onOpenSpeechHistoryCallback()
+
+    override fun onCyclePadMode() = onCyclePadModeCallback()
 
     /**
      * Types a string entered via Android's on-screen or Braille keyboard into the active game.

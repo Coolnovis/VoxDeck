@@ -1038,6 +1038,7 @@ internal fun AppScreenContent(
     }
 
     var optionsMenuVisible by remember { mutableStateOf(false) }
+    var showControlsHelpDialog by remember(displayInfo.appId) { mutableStateOf(false) }
 
     // Track the original progress bar bounds for ambient mode morph animation
     var progressBarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -1920,6 +1921,14 @@ internal fun AppScreenContent(
                     AchievementsRow(achievements = achievements)
                 }
 
+                Spacer(modifier = Modifier.height(16.dp))
+                app.gamenative.accessibility.ui.VoxDeckGameControlsHelpSection(
+                    gameName = displayInfo.name,
+                    gameId = displayInfo.appId,
+                    installLocation = displayInfo.installLocation,
+                    onOpenFullHelp = { showControlsHelpDialog = true },
+                )
+
             }
         }
 
@@ -1981,6 +1990,15 @@ internal fun AppScreenContent(
                 iconUrl = displayInfo.iconUrl,
                 originBounds = progressBarBounds,
                 userInteractionCounter = ambientInteractionCounter,
+            )
+        }
+
+        if (showControlsHelpDialog) {
+            app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+                onDismiss = { showControlsHelpDialog = false },
+                gameName = displayInfo.name,
+                gameId = displayInfo.appId,
+                installLocation = displayInfo.installLocation,
             )
         }
     }

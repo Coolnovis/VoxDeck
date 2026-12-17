@@ -85,6 +85,7 @@ fun JvpaGamesTab(
     var filter by rememberSaveable { mutableStateOf(JvpaFilter.ALL) }
     var uninstallingRecipeId by remember { mutableStateOf<String?>(null) }
     var pendingUninstall by remember { mutableStateOf<AudiogameRecipe?>(null) }
+    var helpRecipe by remember { mutableStateOf<AudiogameRecipe?>(null) }
     var statusMessage by remember { mutableStateOf("") }
     var installCounter by remember { mutableIntStateOf(0) }
     var romCounter by remember { mutableIntStateOf(0) }
@@ -283,6 +284,7 @@ fun JvpaGamesTab(
                             cacheDirName = JvpaInstaller.CACHE_DIR_NAME,
                         )
                     },
+                    onOpenHelp = { helpRecipe = recipe },
                     onRequestUninstall = { pendingUninstall = recipe },
                 )
             }
@@ -328,6 +330,15 @@ fun JvpaGamesTab(
             },
         )
     }
+
+    helpRecipe?.let { recipe ->
+        app.gamenative.accessibility.ui.VoxDeckHelpDialog(
+            onDismiss = { helpRecipe = null },
+            gameName = recipe.name,
+            gameId = recipe.id,
+            gameSourceLabel = "JVPA Games",
+        )
+    }
 }
 
 @Composable
@@ -341,6 +352,7 @@ private fun JvpaGameCard(
     romFileNames: List<String>,
     onImportRom: (() -> Unit)?,
     onInstall: () -> Unit,
+    onOpenHelp: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
     val typeLabel = when {
@@ -461,6 +473,20 @@ private fun JvpaGameCard(
                         modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenHelp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "Controls and gestures help for ${recipe.name}"
+                    },
+            ) {
+                Text(
+                    text = "Controls & Help",
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
             }
         }
     }
