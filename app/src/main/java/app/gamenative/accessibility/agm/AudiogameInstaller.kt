@@ -219,8 +219,23 @@ object AudiogameInstaller {
                         extractSevenZSafely(context, file, targetDir)
                     }
                     lower.endsWith(".exe") || lower.endsWith(".msi") -> {
-                        onProgress("Staging installer ${file.name}")
-                        file.copyTo(File(targetDir, file.name), overwrite = true)
+                        // A few "installers" are really archives upstream Audiogame
+                        // Manager unpacks with 7-Zip instead of running (the Bokurano
+                        // Daibouken series, Light Battles): their setup window is an
+                        // unpacker prompt a blind player cannot use, and the recipe's
+                        // own launcher only exists after extraction. Unpack those at
+                        // install time; stage the rest for the silent-install runner.
+                        val extractRel = sevenZExtractionTarget(recipe)
+                        val extracted = extractRel != null && runCatching {
+                            onProgress("Extracting ${file.name}")
+                            extractSevenZSafely(context, file, File(targetDir, extractRel))
+                        }.onFailure { e ->
+                            Timber.w(e, "[VoxDeckAGM] 7z extraction failed for %s; staging installer instead", recipe.id)
+                        }.isSuccess && resolveLauncherRelativePath(targetDir, recipe) != null
+                        if (!extracted) {
+                            onProgress("Staging installer ${file.name}")
+                            file.copyTo(File(targetDir, file.name), overwrite = true)
+                        }
                     }
                     else -> {
                         file.copyTo(File(targetDir, file.name), overwrite = true)
@@ -240,6 +255,40 @@ object AudiogameInstaller {
             Timber.e(e, "[VoxDeckAGM] Install failed for %s", recipe.name)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Some installer recipes are not installers to run at all: upstream Audiogame Manager
+     * unpacks them with 7-Zip into the Wine prefix (the Bokurano Daibouken series,
+     * Light Battles). The recipe's winetricks tokens are the tokenized shell command,
+     * e.g. [install_with_progress, 7z, Extracting, game, files..., x,
+     * -o"$WINEPREFIX/drive_c/nyanchangame/bk3", <archive>]. Returns the extraction
+     * destination relative to the game folder (the drive_c-relative path), or null when
+     * the recipe runs its installer instead.
+     */
+    internal fun sevenZExtractionTarget(recipe: AudiogameRecipe): String? {
+        if (recipe.installType != "installer_exe") return null
+        val tokens = recipe.winetricks
+        if ("7z" !in tokens) return null
+        val oIdx = tokens.indexOfFirst { it.startsWith("-o") && it.contains("\$WINEPREFIX/drive_c/") }
+        if (oIdx < 0) return null
+        val first = tokens[oIdx].substringAfter("\$WINEPREFIX/drive_c/")
+            .removePrefix("\"").removeSuffix("\"")
+        val parts = mutableListOf(first)
+        for (i in oIdx + 1 until tokens.size) {
+            val t = tokens[i]
+            // A new switch (e.g. a -p password) or the archive argument ends the path.
+            if (t.startsWith("-")) break
+            if (t.endsWith(".7z", ignoreCase = true) ||
+                t.endsWith(".zip", ignoreCase = true) ||
+                t.endsWith(".rar", ignoreCase = true)
+            ) break
+            parts += t.removeSuffix("\"")
+        }
+        val rel = parts.joinToString(" ").replace('\\', '/').trim().trimEnd('/')
+        if (rel.isEmpty() || rel.startsWith("/")) return null
+        if (rel.split('/').any { it == ".." || it.isEmpty() }) return null
+        return rel
     }
 
     private fun downloadWithFallback(

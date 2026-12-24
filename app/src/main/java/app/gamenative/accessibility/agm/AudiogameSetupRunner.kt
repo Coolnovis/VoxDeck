@@ -45,18 +45,24 @@ object AudiogameSetupRunner {
         val recipe = AudiogameCatalog.load(context).firstOrNull { it.id == gameDir.name } ?: return null
         if (recipe.installType != "installer_exe") return null
 
+        // Null when the "installer" was already unpacked at install time (the 7z
+        // recipes): then there is nothing to run, only a game to point at.
         val installer = recipe.downloads
             .mapIndexed { idx, url -> AudiogameInstaller.filenameForUrl(url, "${recipe.id}_$idx.bin") }
             .filter { it.endsWith(".exe", ignoreCase = true) }
             .map { File(gameDir, it) }
             .firstOrNull { it.isFile }
-            ?: return null
 
         val current = container.executablePath.replace('/', '\\').trim().removePrefix("A:\\").removePrefix("a:\\")
-        val pointsAtInstaller = current.isEmpty() || current.equals(installer.name, ignoreCase = true)
+        val pointsAtInstaller = installer != null &&
+            (current.isEmpty() || current.equals(installer.name, ignoreCase = true))
         val pointsAtGame = current.endsWith("\\" + recipe.launcherExe.replace('/', '\\').substringAfterLast('\\'), ignoreCase = true) ||
             current.equals(recipe.launcherExe.replace('/', '\\').substringAfterLast('\\'), ignoreCase = true)
-        if (!pointsAtInstaller && !pointsAtGame) return null
+        if (installer == null) {
+            // Unpacked at install time: retarget only a container that is unset or
+            // already points at the game; leave a user's own choice alone.
+            if (current.isNotEmpty() && !pointsAtGame) return null
+        } else if (!pointsAtInstaller && !pointsAtGame) return null
 
         val installed = findInstalledGame(container, gameDir, recipe, installer)
         if (installed != null) {
@@ -74,14 +80,15 @@ object AudiogameSetupRunner {
             return null
         }
 
-        val args = silentArgsFor(recipe, installer) ?: run {
+        val inst = installer ?: return null
+        val args = silentArgsFor(recipe, inst) ?: run {
             Timber.i("[VoxDeckAGM] No known silent switches for %s; running its installer normally", recipe.id)
             return null
         }
-        container.executablePath = installer.name
+        container.executablePath = inst.name
         container.execArgs = args
         container.saveData()
-        Timber.i("[VoxDeckAGM] Running %s silently with %s", installer.name, args)
+        Timber.i("[VoxDeckAGM] Running %s silently with %s", inst.name, args)
         return "Installing ${recipe.name} without its setup window. This can take a few minutes, " +
             "and the screen stays on launching while it works. When it has finished, exit, " +
             "then play ${recipe.name} again to start the game."
@@ -93,7 +100,7 @@ object AudiogameSetupRunner {
      */
     private class InstalledGame(val exePath: String, val hostFile: File)
 
-    private fun findInstalledGame(container: Container, gameDir: File, recipe: AudiogameRecipe, installer: File): InstalledGame? {
+    private fun findInstalledGame(container: Container, gameDir: File, recipe: AudiogameRecipe, installer: File?): InstalledGame? {
         val launcher = recipe.launcherExe.trim().replace('/', '\\')
         if (!launcher.endsWith(".exe", ignoreCase = true)) return null
 
@@ -113,7 +120,7 @@ object AudiogameSetupRunner {
         val exeName = launcher.substringAfterLast('\\')
         val rootPath = gameDir.canonicalFile.toPath()
         return gameDir.walkTopDown().maxDepth(5)
-            .firstOrNull { it.isFile && it.name.equals(exeName, ignoreCase = true) && it.canonicalFile != installer.canonicalFile }
+            .firstOrNull { it.isFile && it.name.equals(exeName, ignoreCase = true) && (installer == null || it.canonicalFile != installer.canonicalFile) }
             ?.let { InstalledGame(rootPath.relativize(it.canonicalFile.toPath()).toString().replace('/', '\\'), it) }
     }
 
