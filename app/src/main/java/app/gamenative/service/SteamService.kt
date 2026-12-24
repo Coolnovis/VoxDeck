@@ -2135,13 +2135,62 @@ class SteamService : Service(), IChallengeUrlChanged {
                     return it.first.fileName.replace('\\', '/').toString()
                 }
 
-            /* 4️⃣ last resort */
+            /* 4️⃣ on-disk fallback: the files are the ground truth even when the
+               manifests or the app info record are missing or stale */
+            pickExeFromDisk(File(getAppDirPath(appId)), installDir.lowercase())?.let {
+                Timber.i("Picked via disk scan: $it")
+                return it
+            }
+
+            /* 5️⃣ last resort */
             Timber.w("No executable found; falling back to install dir")
             return (
                 getAppInfoOf(appId)?.let { appInfo ->
                     getWindowsLaunchInfos(appId).firstOrNull()
                 }
                 )?.executable ?: ""
+        }
+
+        /**
+         * Last-resort on-disk executable scan. Every manifest-based step above can come
+         * up empty when the app info record or the depot manifests are missing or stale,
+         * even though the game itself downloaded fine; the launch then dies with
+         * "the executable could not be auto-selected". The files on disk are the ground
+         * truth, so pick the most plausible game executable among them: root-level and
+         * name-matching first, Unreal shipping binaries ahead of everything, and
+         * uninstallers / crash handlers / redist installers never. Returns the path
+         * relative to [appDir] with '/' separators, or null when nothing plausible is
+         * there (a folder holding only an uninstaller is not an installed game).
+         */
+        internal fun pickExeFromDisk(appDir: File, gameName: String): String? {
+            if (!appDir.isDirectory) return null
+            val rootPath = appDir.canonicalFile.toPath()
+            data class Candidate(val rel: String, val score: Int, val size: Long)
+            val candidates = mutableListOf<Candidate>()
+            appDir.walkTopDown().maxDepth(6).forEach { f ->
+                if (!f.isFile || !f.name.endsWith(".exe", ignoreCase = true)) return@forEach
+                val lowerName = f.name.lowercase()
+                if (lowerName.startsWith("unins")) return@forEach
+                if ("crash" in lowerName || "handler" in lowerName) return@forEach
+                if (lowerName.startsWith("dxsetup") || lowerName.startsWith("vcredist") ||
+                    lowerName.startsWith("redist")
+                ) return@forEach
+                val rel = rootPath.relativize(f.canonicalFile.toPath()).toString().replace('\\', '/')
+                val path = rel.lowercase()
+                var score = 0
+                if (UE_SHIPPING.matches(path)) score += 300
+                if (UE_BINARIES.containsMatchIn(path)) score += 250
+                if (!path.contains('/')) score += 200
+                if (path.contains(gameName) || fuzzyMatch(path, gameName)) score += 100
+                if (NEGATIVE_KEYWORDS.any { it in path }) score -= 150
+                candidates += Candidate(rel, score, f.length())
+            }
+            return candidates.maxWithOrNull { a, b ->
+                when {
+                    a.score != b.score -> a.score - b.score
+                    else -> (a.size - b.size).toInt()
+                }
+            }?.rel
         }
 
         /**
