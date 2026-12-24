@@ -117,6 +117,13 @@ object CustomGameScanner {
                 .filterNot { it.contains("/Android/data/") }
                 .forEach { roots.add(File(it, "CustomGames").absolutePath) }
             roots.add(File(DownloadService.baseDataDirPath, "CustomGames").absolutePath)
+            // VoxDeck's own Audiogame Manager and JVPA collections live outside the
+            // CustomGames roots. Installs register in the manual-folder list, but if
+            // that registration is ever lost (prefs reset, restore from backup), the
+            // games are still on disk and must still be found here; isManagedFolder
+            // already treats these roots as app-managed.
+            roots.add(File(DownloadService.baseDataDirPath, "files/VoxDeck/Audiogames").absolutePath)
+            roots.add(File(DownloadService.baseDataDirPath, "files/VoxDeck/JVPAGames").absolutePath)
             return roots.toList()
         }
 
