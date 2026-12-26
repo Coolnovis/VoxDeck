@@ -61,16 +61,16 @@ class MaliVenusTest {
     }
 
     @Test
-    fun `mali gamescope payload is staged only on an active Venus gamescope session`() {
-        assertTrue(MaliVenus.maliGamescopePayload(venusActive = true, gamescopeSession = true))
-        // Venus switch off: a Mali phone uses the standard payload, as on main.
-        assertFalse(MaliVenus.maliGamescopePayload(venusActive = false, gamescopeSession = true))
-        assertFalse(MaliVenus.maliGamescopePayload(venusActive = true, gamescopeSession = false))
-        assertFalse(MaliVenus.maliGamescopePayload(venusActive = false, gamescopeSession = false))
+    fun `mali gamescope payload is staged on Mali gamescope sessions with or without venus`() {
+        // Venus is not part of this choice: every Mali gamescope session uses the Mali payload.
+        assertTrue(MaliVenus.maliGamescopePayload(mali = true, gamescopeSession = true))
+        assertFalse(MaliVenus.maliGamescopePayload(mali = false, gamescopeSession = true))
+        assertFalse(MaliVenus.maliGamescopePayload(mali = true, gamescopeSession = false))
+        assertFalse(MaliVenus.maliGamescopePayload(mali = false, gamescopeSession = false))
     }
 
     @Test
-    fun `mali gamescope session names the payload in speech only on the Venus route`() {
+    fun `mali gamescope session names the payload in speech on Mali gamescope sessions`() {
         assertEquals(
             "Mali Venus graphics active. Mali gamescope payload active.",
             MaliVenus.statusText(
@@ -91,6 +91,16 @@ class MaliVenusTest {
                 maliGamescope = false,
             ),
         )
+        assertEquals(
+            "Mali normal graphics active. Venus is off. Mali gamescope payload active.",
+            MaliVenus.statusText(
+                mali = true,
+                venusActive = false,
+                available = true,
+                toggleOn = false,
+                maliGamescope = true,
+            ),
+        )
         assertNull(MaliVenus.statusText(mali = false, venusActive = false, available = true, toggleOn = true, maliGamescope = true))
     }
 
@@ -107,13 +117,16 @@ class MaliVenusTest {
         val gamescope = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = true)
         assertTrue(gamescope.contains("MESA_VK_WSI_DEBUG=sw"))
         assertFalse(gamescope.contains("MESA_VK_WSI_DEBUG=sw,noshm"))
+        assertTrue(gamescope.contains("VK_ICD_FILENAMES=/data/venus/virtio_icd.json"))
+        assertTrue(gamescope.contains("VN_DEBUG=vtest"))
+        assertTrue(gamescope.contains("VTEST_SOCKET_NAME=/data/venus/vtest.sock"))
     }
 
     @Test
     fun `gamescope payload variant is separate per GPU`() {
         assertEquals("20261226.1-voxdeck", app.gamenative.display.GamescopePayload.versionFor(mali = false))
         assertEquals("gamescope-gamenative-20261226.1-voxdeck.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = false))
-        assertEquals("20261226.2-mali", app.gamenative.display.GamescopePayload.versionFor(mali = true))
-        assertEquals("gamescope-gamenative-20261226.2-mali.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = true))
+        assertEquals("20261223.1-mali", app.gamenative.display.GamescopePayload.versionFor(mali = true))
+        assertEquals("gamescope-gamenative-20261223.1-mali.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = true))
     }
 }

@@ -13,11 +13,13 @@ import java.io.File
  * Versioned gamescope payload (gamescope, XWayland, scaling clients), staged before a gamescope session.
  *
  * Two payloads are kept:
- *  - non-Mali GPUs, and Mali GPUs without the Venus route, stage the standard payload ([ARCHIVE])
- *    shipped in the APK assets (GameNative's payload with the same gamescope binary);
- *  - the Mali Venus route stages the patched bionic payload ([MALI_ARCHIVE]) shipped in the APK
- *    assets, rebuilt from GameNative's gamescope source with the DroidDeck WSI/Mali patches applied
- *    (see tools/gamescope/PATCHES.md).
+ *  - non-Mali GPUs stage the standard payload ([ARCHIVE]) shipped in the APK assets (VoxDeck's
+ *    non-Mali payload with the rebuilt `bin/Xwayland` below);
+ *  - Mali GPUs stage the matched GameNative 20261223.1 payload ([MALI_ARCHIVE]) with VoxDeck's
+ *    rebuilt `bin/Xwayland` swapped in. It carries the Android 17 Mali fixes (optional dma-buf
+ *    export and modifiers in gamescope, AHB import for gamescope in the WSI proxy) and must run
+ *    with the matching upstream daemon (`libgamenative_drm_mali.so`) and `libgndrm_shim.so`; see
+ *    tools/gamescope/PATCHES.md. Every Mali gamescope session stages it, whether Venus is on or off.
  * Both payloads replace `bin/Xwayland` with a build that takes the payload directory from
  * `WLR_XWAYLAND` instead of GameNative's hardcoded `/data/user/0/app.gamenative/files/gamescope`.
  * Without that, Xwayland cannot find xkbcomp or the XKB rules under VoxDeck's package name and
@@ -29,7 +31,7 @@ import java.io.File
 object GamescopePayload {
     const val VERSION = "20261226.1-voxdeck"
     const val ARCHIVE = "gamescope-gamenative-$VERSION.tzst"
-    const val MALI_VERSION = "20261226.2-mali"
+    const val MALI_VERSION = "20261223.1-mali"
     const val MALI_ARCHIVE = "gamescope-gamenative-$MALI_VERSION.tzst"
     /** GameNative's published payload; the download fallback when [ARCHIVE] is not shipped. */
     const val PUBLISHED_VERSION = "20261121.1"

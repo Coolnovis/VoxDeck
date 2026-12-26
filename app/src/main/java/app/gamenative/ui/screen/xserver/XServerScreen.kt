@@ -750,7 +750,7 @@ fun XServerScreen(
     val performanceHudTouchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     // Pre-install steps and opening the container run on X11; a game follows the container's choice.
     val sessionDisplay = rememberSaveable(container.id, bootToContainer) {
-        if (bootToContainer || resolveDisplayX11(container) ||
+        if (bootToContainer || resolveDisplayX11(container) || !GameNativeDrm.isLoaded ||
             PreInstallSteps.hasPendingSteps(
                 container,
                 appId,
@@ -4747,9 +4747,9 @@ private fun setupXEnvironment(
                 "wsiDebug=${VenusComponent.wsiDebug(sessionDisplay == SessionDisplay.GAMESCOPE)}",
         )
     }
-    // The Mali gamescope payload is staged only on the active Venus route; Venus off (and
-    // non-Mali GPUs) use the standard payload, as on main.
-    val maliGamescopePayload = MaliVenus.maliGamescopePayload(maliVenusActive, sessionDisplay == SessionDisplay.GAMESCOPE)
+    // Every Mali gamescope session stages the Mali gamescope payload, with Venus on or off;
+    // non-Mali GPUs keep the standard payload.
+    val maliGamescopePayload = MaliVenus.maliGamescopePayload(maliDecision.mali, sessionDisplay == SessionDisplay.GAMESCOPE)
     if (sessionDisplay == SessionDisplay.GAMESCOPE) {
         runBlocking {
             var lastPercent = -1
@@ -5911,7 +5911,7 @@ private fun exit(
     // The panel listener is session-wide, so both display types drop it here.
     releasePanelRefreshListener()
 
-    GameNativeDrm.nativeStop()
+    if (GameNativeDrm.isLoaded) GameNativeDrm.nativeStop()
     PluviaApp.shutdownEnvironment()
     EaLaunchSupport.stop()
 

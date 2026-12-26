@@ -233,6 +233,18 @@ data class EnvVarInfo(
                 selectionType = EnvVarSelectionType.TOGGLE,
                 possibleValues = listOf("0", "1"),
             ),
+            // Verbose daemon/shim logs for the Mali gamescope stack: the close path behind
+            // ENOTCONN (a retired RPC channel). Off by default; turn on when collecting a Wine log.
+            "GNDRM_LOG_DAEMON" to EnvVarInfo(
+                identifier = "GNDRM_LOG_DAEMON",
+                selectionType = EnvVarSelectionType.TOGGLE,
+                possibleValues = listOf("0", "1"),
+            ),
+            "GNDRM_LOG_SHIM" to EnvVarInfo(
+                identifier = "GNDRM_LOG_SHIM",
+                selectionType = EnvVarSelectionType.TOGGLE,
+                possibleValues = listOf("0", "1"),
+            ),
             "DXVK_FRAME_RATE" to EnvVarInfo(
                 identifier = "DXVK_FRAME_RATE",
             ),

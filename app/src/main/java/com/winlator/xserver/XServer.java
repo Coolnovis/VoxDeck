@@ -207,6 +207,7 @@ public class XServer {
         void pointerButton(Pointer.Button button, boolean pressed);
         void keyPress(XKeycode xKeycode, int keysym);
         void keyRelease(XKeycode xKeycode);
+        void text(String text);
     }
 
     private InputEventSink inputEventSink;
