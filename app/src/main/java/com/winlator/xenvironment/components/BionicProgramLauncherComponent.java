@@ -633,14 +633,11 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         envVars.put("WLR_X11_SOCKET_DIR", x11SocketDir);
         envVars.put("GAMESCOPE_X11_DISPLAY", x11SocketDir + "/.X11-unix/X0");
 
+        // Gamescope and Xwayland always use the gamescope ICD shim (gn-vkshim + gndrm). On the
+        // Gamescope + Venus route, the Venus env for Wine is scoped to the guest command only
+        // (setGamescopeGuestEnv), never to this session env.
         File sessionIcd = new File(context.getFilesDir(), "gamescope/share/vulkan/icd.d/adrenotools_gamescope.aarch64.json");
-        // The Mali Venus route already set VK_ICD_FILENAMES to its virtio ICD (and VTEST_SOCKET_NAME);
-        // keep it so gamescope, Xwayland and the game all use Venus. Every other GPU keeps the shim.
-        if (envVars.has("VTEST_SOCKET_NAME")) {
-            Log.i("BionicProgramLauncherComponent", "Venus route active: keeping VK_ICD_FILENAMES=" + envVars.get("VK_ICD_FILENAMES"));
-        } else {
-            envVars.put("VK_ICD_FILENAMES", sessionIcd.getAbsolutePath());
-        }
+        envVars.put("VK_ICD_FILENAMES", sessionIcd.getAbsolutePath());
 
         if (container != null && container.getGraphicsDriver() != null)
             envVars.put("GNDRM_DRIVER_TYPE", container.getGraphicsDriver());
@@ -682,6 +679,13 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         return Container.DISPLAY_SERVER_GAMESCOPE.equalsIgnoreCase(container.getDisplayServer());
     }
 
+    /** Extra KEY=VALUE entries for the guest command only (Gamescope + Venus); null/empty = none. */
+    private java.util.List<String> gamescopeGuestEnv = null;
+
+    public void setGamescopeGuestEnv(java.util.List<String> guestEnv) {
+        gamescopeGuestEnv = guestEnv == null ? null : new java.util.ArrayList<>(guestEnv);
+    }
+
     /** null = decide from the container/profile (see isGamescopeMode). */
     private Boolean gamescopeModeOverride = null;
 
@@ -704,6 +708,13 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             command = binDir + "/box64 " + guestExecutable;
 
         if (isGamescope) {
+            // Gamescope + Venus: only the guest command (Wine/game) gets the Venus env; gamescope
+            // and Xwayland keep the session env with the normal gamescope ICD.
+            if (gamescopeGuestEnv != null && !gamescopeGuestEnv.isEmpty()) {
+                StringBuilder guestEnv = new StringBuilder("/system/bin/env");
+                for (String entry : gamescopeGuestEnv) guestEnv.append(' ').append(entry);
+                command = guestEnv.append(' ').append(command).toString();
+            }
             // -W/-H = output (Surface/mode) size, not the game size; --expose-wayland keeps gamescope's socket for KMS; XWayland (count 1) serves wine's X11.
             command = wrapWithGamescope(command);
         }

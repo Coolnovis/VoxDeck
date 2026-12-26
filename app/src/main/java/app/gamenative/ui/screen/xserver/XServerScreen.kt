@@ -5023,8 +5023,14 @@ private fun setupXEnvironment(
     }
 
     // Apply the Mali route last so it replaces the wrapper ICD extractGraphicsDriverFiles selected.
-    if (maliVenusActive) {
-        MaliVenus.applySessionEnv(envVars, context, gamescope = sessionDisplay == SessionDisplay.GAMESCOPE)
+    if (maliVenusActive && sessionDisplay == SessionDisplay.GAMESCOPE) {
+        // Split ICD: gamescope and Xwayland stay on the normal Mali gamescope stack (the gamescope
+        // ICD shim + gndrm set by applyGamescopeEnv); only the Wine/game command gets the Venus env.
+        MaliVenus.applyGamescopeSessionEnv(envVars)
+        (guestProgramLauncherComponent as? BionicProgramLauncherComponent)
+            ?.setGamescopeGuestEnv(MaliVenus.gamescopeGuestEnv(context))
+    } else if (maliVenusActive) {
+        MaliVenus.applySessionEnv(envVars, context, gamescope = false)
     } else if (maliDecision.mali) {
         MaliVenus.applyNormalEnv(envVars)
     }

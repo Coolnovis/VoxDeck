@@ -111,7 +111,7 @@ object MaliVenus {
         return if (maliGamescope) "$status Mali gamescope payload active." else status
     }
 
-    /** Adds the Venus env to the guest env, replacing the wrapper ICD extractGraphicsDriverFiles selected. */
+    /** Adds the Venus env to the session env (X11 route), replacing the wrapper ICD extractGraphicsDriverFiles selected. */
     @JvmStatic
     fun applySessionEnv(envVars: EnvVars, context: Context, gamescope: Boolean = false) {
         put(envVars, VenusComponent.guestEnv(context, gamescope))
@@ -124,6 +124,35 @@ object MaliVenus {
             "env: MESA_VK_WSI_DEBUG=${envVars.get("MESA_VK_WSI_DEBUG")} VK_ICD_FILENAMES=${envVars.get("VK_ICD_FILENAMES")} " +
                 "DXVK_LOG_LEVEL=${envVars.get("DXVK_LOG_LEVEL")} DXVK_LOG_PATH=${envVars.get("DXVK_LOG_PATH")}",
         )
+    }
+
+    /**
+     * Keeps the Venus-only compat layer idle in the session env of the split Gamescope + Venus
+     * route, where gamescope and Xwayland use the normal Mali gamescope stack. The guest command
+     * overrides this with [gamescopeGuestEnv].
+     */
+    @JvmStatic
+    fun applyGamescopeSessionEnv(envVars: EnvVars) {
+        envVars.put(MaliCompatLayer.ENABLE_ENV, "0")
+        envVars.put("DD_VENUS", "0")
+        VenusTrace.log("env split: DROIDDECK_MALI_COMPAT=0 DD_VENUS=0 in session; Venus env is guest-only")
+    }
+
+    /**
+     * Venus env for the guest command only on the Gamescope + Venus route. Gamescope and Xwayland
+     * keep the session's gamescope ICD (gn-vkshim + gndrm); only Wine/the game gets the Venus ICD,
+     * VN_DEBUG=vtest, VTEST_SOCKET_NAME and MESA_VK_WSI_DEBUG=sw.
+     */
+    @JvmStatic
+    fun gamescopeGuestEnv(context: Context): List<String> {
+        val entries = VenusComponent.guestEnv(context, gamescope = true)
+        Timber.i(
+            "MaliVenus: Venus path active; gamescope/Xwayland use the gamescope ICD, guest ICD %s, MESA_VK_WSI_DEBUG=%s",
+            VenusComponent.icd(context),
+            VenusComponent.wsiDebug(gamescope = true),
+        )
+        VenusTrace.log("guest env: " + entries.joinToString(" "))
+        return entries
     }
 
     /** Keeps a previously staged compat layer idle in a Mali session that uses the normal path. */

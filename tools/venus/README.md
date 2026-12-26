@@ -74,9 +74,10 @@ the pin and the rebuilt libraries together.
   `DROIDDECK_MALI_COMPAT_DISABLE=1`/`DROIDDECK_MALI_COMPAT=0` when a Mali session uses the normal
   path, and calls `VoxDeckSpeechRouter.announce` with "Mali Venus graphics active." or
   "Mali normal graphics active. …". On non-Mali GPUs nothing is decided or announced.
-* `BionicProgramLauncherComponent.applyGamescopeEnv`: keeps `VK_ICD_FILENAMES` when
-  `VTEST_SOCKET_NAME` is set (Venus), otherwise still sets the `adrenotools_gamescope` shim ICD
-  exactly as before.
+* `BionicProgramLauncherComponent.applyGamescopeEnv`: always sets `VK_ICD_FILENAMES` to the
+  `adrenotools_gamescope` shim ICD. On Gamescope + Venus, `setGamescopeGuestEnv` prefixes only the
+  guest command with `/system/bin/env ...` carrying the Venus env, so gamescope and Xwayland stay
+  on the normal Mali gamescope stack (shim ICD + gndrm).
 * `FossilizeManager`: skips its capture layer and the wrapper shader replay on a Venus session
   (Mesa's own shader cache is used); the normal path is unchanged.
 * `GraphicsTab.kt` + `ContainerData.maliVenus` (stored as container extra `maliVenus`): a
@@ -87,8 +88,10 @@ the pin and the rebuilt libraries together.
   `VK_ICD_FILENAMES=<files>/venus/virtio_icd.json`, `VN_DEBUG=vtest`,
   `VTEST_SOCKET_NAME=<files>/venus/vtest.sock`, `MESA_VK_WSI_DEBUG=sw,noshm` on X11 (and
   `MESA_VK_WSI_DEBUG=sw` on gamescope), `DROIDDECK_MALI_COMPAT=1`, `DD_VENUS=1`,
-  `GAMESCOPE_NO_YCBCR_SAMPLERS=1`, `GAMESCOPE_DISABLE_EXPLICIT_SYNC=1`. VoxDeck already sets
-  `XWAYLAND_NO_GLAMOR=1` on non-Adreno gamescope sessions and `GALLIUM_DRIVER=zink`.
+  `GAMESCOPE_NO_YCBCR_SAMPLERS=1`, `GAMESCOPE_DISABLE_EXPLICIT_SYNC=1`. On X11 the whole session
+  gets them. On Gamescope + Venus only the guest command (Wine/game) gets them; the session env
+  sets `DROIDDECK_MALI_COMPAT=0`/`DD_VENUS=0` and gamescope/Xwayland use the shim ICD. VoxDeck
+  already sets `XWAYLAND_NO_GLAMOR=1` on non-Adreno gamescope sessions and `GALLIUM_DRIVER=zink`.
 
 On X11, Mesa's software WSI would otherwise pick its SHM pixmap path: VoxDeck's X server
 advertises MIT-SHM, DRI3 and Present, but `MITSHMExtension` has no CreatePixmap (opcode 5), so
@@ -101,16 +104,24 @@ running. `noshm` clears `wants_shm`/`has_mit_shm`, so `x11_present_to_x11_sw` us
 ## gamescope WSI patches and Mali payload
 
 `tools/gamescope/patches` carries the WSI-layer and Mali/Venus gamescope patches from DroidDeck
-(0117, 0119, 0920-0936, 0998, 0999) with `tools/gamescope/PATCHES.md`. VoxDeck now ships a second
-bionic gamescope payload for Mali GPUs: `gamescope-gamenative-20261226.1-mali.tzst`, in
-`app/src/main/assets`. It is GameNative's gamescope source rebuilt for arm64 with the applicable
-DroidDeck patches (0921-0936; 0117/0119 and 0998/0999 are not built, see `PATCHES.md`). The
-non-Mali path keeps downloading GameNative's current payload `gamescope-gamenative-20261121.1.tzst`.
-`GamescopePayload.ensure(context, mali = ...)` stages the payload per GPU, and the Mali status
-line adds "Mali gamescope payload active." on gamescope sessions.
+(0117, 0119, 0920-0936, 0998, 0999) with `tools/gamescope/PATCHES.md`. VoxDeck ships two bionic
+gamescope payloads in `app/src/main/assets`:
 
-On a Mali session the Venus env is applied and gamescope itself runs on Venus on both the X11
-and gamescope display servers; the gamescope display server on Mali/Venus still needs a phone test.
+* non-Mali GPUs stage `gamescope-gamenative-20261226.1-voxdeck.tzst` (unchanged standard payload
+  with VoxDeck's rebuilt Xwayland);
+* Mali GPUs stage `gamescope-gamenative-20261223.1-mali.tzst`: upstream GameNative `20261223.1`
+  (gamescope `9bae61d2`, gn-vkshim WSI proxy `4186083e`, `libgndrm_shim.so` `5f6d557a`) with
+  VoxDeck's rebuilt `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
+  `libgamenative_drm_mali.so` (GameNative main `49fde4326f`); the old daemon stays as
+  `libgamenative_drm.so` for non-Mali. The superseded DroidDeck-patched `20261226.2-mali` build is
+  documented in `PATCHES.md` for history.
+
+`GamescopePayload.ensure(context, mali = ...)` stages the payload per GPU and the Mali status line
+adds "Mali gamescope payload active." on every Mali gamescope session. On X11 with Venus the Venus
+env is applied to the whole session. On Gamescope + Venus the ICD is split per process: gamescope
+and Xwayland use the normal Mali gamescope stack (shim ICD + gndrm) and only the Wine/game command
+gets the Venus env. Gamescope with Venus off, Gamescope with Venus on and X11 with Venus on still
+need a phone test.
 
 ## DXVK 1.10.3 and geometryStreams
 
@@ -139,10 +150,12 @@ failures are caught, so an unexpected Mali driver does not crash.
 ## Not verified here
 
 Build and JVM unit tests only: this workspace has no Mali phone. The ICD, layer, server libraries
-and the patched gamescope binary were built and inspected (`readelf`: bionic, arm64, 16 KB-aligned
-LOAD segments, expected `NEEDED`/exports; gamescope payload contains the patched `bin/gamescope`),
-not run on a device. The host Vulkan probe was built and its parser/status logic unit-tested, not
-run on a phone driver. The phone test must show DXVK accepts the GPU (layer reports the missing
-features), the vtest server starts on `vtest.sock`, a game presents on the X11 display server,
-and gamescope on the gamescope display server shows a frame; the log should show the probe result
-and the spoken status line.
+and the gamescope payloads were built and inspected (`readelf`: bionic, arm64, 16 KB-aligned LOAD
+segments, expected `NEEDED`/exports; the Mali payload carries upstream gamescope `9bae61d2` and
+VoxDeck's rebuilt `bin/Xwayland`), not run on a device. The host Vulkan probe was built and its
+parser/status logic unit-tested, not run on a phone driver. The phone test must show DXVK accepts
+the GPU (layer reports the missing features), the vtest server starts on `vtest.sock`, Gamescope
+works on Mali with Venus off and Venus on, and X11 works with Venus on; the log should show the
+probe result and the spoken status line. If Gamescope still reports ENOTCONN, set container env
+`GNDRM_LOG_DAEMON=1` and `GNDRM_LOG_SHIM=1` (both known env vars in the app) and send the Wine
+log.

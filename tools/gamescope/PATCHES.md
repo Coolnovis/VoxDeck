@@ -4,25 +4,37 @@ These patches come from DroidDeck's `tools/gamescope/patches` (gamescope 3.16.29
 WSI-layer patches (0117, 0119), the non-Adreno/Mali-Venus series (0920-0936) and the forwarded
 producer fence patches (0998, 0999). They are kept here as source for a patched gamescope build.
 
-**Status in VoxDeck:** VoxDeck keeps two bionic gamescope payloads, both shipped in the APK assets
+**Status in VoxDeck:** VoxDeck ships two bionic gamescope payloads in the APK assets
 (`app/src/main/assets/`):
 
-* `gamescope-gamenative-20261226.1-voxdeck.tzst` is the standard payload for non-Mali GPUs and for
-  Mali GPUs without the active Venus route. Its `bin/gamescope` is GameNative's published binary
-  unchanged (GameNative's own `libadrenotools_gamescope.so` WSI shim and `libgndrm_shim.so`).
-* `gamescope-gamenative-20261226.2-mali.tzst` is the Mali payload. Its `bin/gamescope` is
-  GameNative's gamescope bionic build (GameNative/gamescope branch `gamenative`, commit `f604d2d`)
-  rebuilt for arm64 with these DroidDeck patches applied (same `NEEDED` list, same payload layout).
-  `GamescopePayload` stages this payload only when `MaliVenus.maliGamescopePayload` is true (the
-  Venus route is active on a gamescope session); with Venus off, or on any other GPU, it stages the
-  standard payload, as on main. `MaliVenus.statusText` says "Mali gamescope payload active." only
-  in that state.
+* `gamescope-gamenative-20261226.1-voxdeck.tzst` is the standard payload for non-Mali GPUs. It is
+  unchanged from the previous VoxDeck set: GameNative `20261121.1` gamescope `b3b7d732`, the old
+  WSI proxy `8bcc7d8e`, the old `libgndrm_shim.so`, the old daemon `libgamenative_drm.so`, plus
+  VoxDeck's rebuilt `bin/Xwayland`.
+* `gamescope-gamenative-20261223.1-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
+  (gamescope `9bae61d2` with GameNative/gamescope#44's optional dma-buf export and modifiers,
+  gn-vkshim WSI proxy `libadrenotools_gamescope.so` `4186083e` with AHB import for the gamescope
+  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/Xwayland` (`b3e027e7`)
+  swapped in. It is paired with the upstream daemon `libgamenative_drm_mali.so` from GameNative
+  main `49fde4326f` (4-argument `nativePointerAbsolute`, `nativeText`, `GNDRM_LOG_DAEMON`/
+  `GNDRM_LOG_SHIM`); the old daemon stays as `libgamenative_drm.so` for non-Mali GPUs.
+  `GamescopePayload` stages this payload for every Mali gamescope session (Venus on or off);
+  non-Mali GPUs stage the standard payload.
+
+On the Gamescope + Venus route the ICD is split per process: gamescope and Xwayland use the normal
+Mali gamescope stack (the `adrenotools_gamescope` shim ICD + gndrm), and only the Wine/game command
+gets the Venus env (`VK_ICD_FILENAMES=<files>/venus/virtio_icd.json`, `VN_DEBUG=vtest`,
+`VTEST_SOCKET_NAME`, `MESA_VK_WSI_DEBUG=sw`) through `/system/bin/env` in the guest command.
+`applyGamescopeEnv` always sets the gamescope ICD shim; the old "keep `VK_ICD_FILENAMES` when
+`VTEST_SOCKET_NAME` is set" branch is gone. X11 with Venus keeps the Venus env for the whole
+session.
 
 Both payloads replace `bin/Xwayland` with a rebuild that takes the payload directory from
 `WLR_XWAYLAND` (see "Xwayland payload path" below). GameNative's published payload
 `gamescope-gamenative-20261121.1.tzst` remains only as a download fallback when a build ships no
-standard asset. The gamescope display server on Mali/Venus runs on the patched binary; the X11
-display server uses the same patched payload (no X11-specific gamescope change was needed).
+standard asset. The DroidDeck-patched Mali build `20261226.2-mali` is superseded and kept only in
+history; the patch notes below document that build and the source patches kept in
+`tools/gamescope/patches`.
 
 ### Xwayland payload path
 
@@ -52,12 +64,17 @@ visible to the build and `hw/xwayland/meson.build`'s scanner lookup pointed at i
 `android/build-xwayland.sh` environment with `GN_XWAYLAND_DEPS_PREFIX` pointing at the Termux
 prefix; after `meson setup`, remove the empty `-Wl,-rpath, ` from `build-android/build.ninja` and
 run `ninja -C build-android`. The result keeps the stock `NEEDED` list and 16 KB page alignment.
-Payloads: the stock and Mali payload trees extracted, `bin/Xwayland` replaced, repacked
-deterministically (`tar --sort=name --mtime=@<epoch> --owner=0 --group=0 --numeric-owner -C stage
--cf - bin lib share tmp | zstd -19`) as `gamescope-gamenative-20261226.1-voxdeck.tzst` and
-`gamescope-gamenative-20261226.2-mali.tzst`.
+Payloads: the stock payload tree (GameNative `20261121.1`) and the Mali payload tree (GameNative
+`20261223.1`) extracted, `bin/Xwayland` replaced, repacked deterministically
+(`tar --sort=name --mtime=@<epoch> --owner=0 --group=0 --numeric-owner -C stage -cf - bin lib share
+tmp | zstd -19`) as `gamescope-gamenative-20261226.1-voxdeck.tzst` and
+`gamescope-gamenative-20261223.1-mali.tzst` (built 2026-12-23; `bin/Xwayland` sha256 `b3e027e7`).
 
-### Bionic build recipe
+### Bionic build recipe (superseded DroidDeck-patched build)
+
+This was the recipe for the superseded `20261226.2-mali` payload (rebuilt gamescope `f604d2d` with
+the DroidDeck patches). The current Mali payload uses upstream GameNative's `20261223.1` gamescope
+instead; the recipe and patch notes are kept for reference.
 
 Source: `https://github.com/GameNative/gamescope`, branch `gamenative`, commit `f604d2d`
 (submodules including `thirdparty/SPIRV-Headers`). Build environment:
@@ -84,15 +101,16 @@ Source: `https://github.com/GameNative/gamescope`, branch `gamenative`, commit `
 * Build only the servers: `ninja -C build-android src/gamescope src/gamescopereaper`. The build
   recipe must remove the empty ` -Wl,-rpath, ` argument Meson emits in `build.ninja` (lld then
   reports `stray --end-group`); libliftoff examples are not built.
-* Payload: the current payload extracted, `bin/gamescope` replaced with the built binary,
-  repacked deterministically (`tar --sort=name --mtime=@<epoch> --owner=0 --group=0
-  --numeric-owner -C stage -cf - bin lib share tmp | zstd -19`) as the Mali payload
+* Payload: for `20261226.2-mali`, the then-current payload extracted, `bin/gamescope` replaced
+  with the built binary, repacked deterministically (`tar --sort=name --mtime=@<epoch> --owner=0
+  --group=0 --numeric-owner -C stage -cf - bin lib share tmp | zstd -19`) as the Mali payload
   (`gamescope-gamenative-20261226.1-mali.tzst`, superseded by `20261226.2-mali.tzst` with the
-  rebuilt `bin/Xwayland`; the `bin/gamescope` binary is unchanged).
+  rebuilt `bin/Xwayland`; then superseded by upstream `20261223.1` in
+  `gamescope-gamenative-20261223.1-mali.tzst`).
 
-### Patch status on the bionic build
+### Patch status in the superseded DroidDeck-patched build
 
-| Patch | Status in `20261226.2-mali` |
+| Patch | Status in `20261226.2-mali` (historical) |
 | --- | --- |
 | 0117, 0119 | Not compiled: they patch the gamescope WSI layer, and GameNative builds with `-Denable_gamescope_wsi_layer=false` (its `libadrenotools_gamescope.so` shim replaces the layer). |
 | 0921 | Applied (Imagination vendor ID 0x1010 uses the single-pixel RCAS shader). |
