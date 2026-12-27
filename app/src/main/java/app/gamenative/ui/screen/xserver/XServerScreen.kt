@@ -2678,6 +2678,11 @@ fun XServerScreen(
 
                             // The game core set and the tuner's repeated-frame input differ by session type.
                             PowerManager.gamescopeSession = sessionDisplay == SessionDisplay.GAMESCOPE
+                            if (sessionDisplay == SessionDisplay.GAMESCOPE) {
+                                // No window map comes from this X server under gamescope; the launch
+                                // splash's own Gamescope session rules start with this event.
+                                PluviaApp.events.emit(AndroidEvent.GamescopeSessionStarted)
+                            }
                             // Autostart performance driver after environment is set up
                             PowerManager.autoStart(container.rootDir)
 

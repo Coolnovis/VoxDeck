@@ -35,7 +35,12 @@ object WineProcessSnapshotHelper {
         return normalized in buildEssentialProcessAllowlist() || normalized in systemWindowProcesses
     }
 
-    fun readFromProc(): List<ProcessInfo> {
+    /**
+     * [excludeCmdline]: leave out processes whose command line names this text (for example the
+     * gamescope wrapper, whose command line carries the whole guest command and so the game's exe
+     * path from the moment the session starts).
+     */
+    fun readFromProc(excludeCmdline: String? = null): List<ProcessInfo> {
         val procDir = File("/proc")
         val pidDirs = try {
             procDir.listFiles { file -> file.isDirectory && file.name.all { it.isDigit() } } ?: return emptyList()
@@ -68,6 +73,9 @@ object WineProcessSnapshotHelper {
                 val stat = try { File(pidDir, "stat").readText() } catch (_: Exception) { "" }
                 val cmdlineBytes = try { File(pidDir, "cmdline").readBytes() } catch (_: Exception) { ByteArray(0) }
                 val cmdlineArgs = cmdlineBytes.toNullSeparatedStrings()
+                if (excludeCmdline != null && cmdlineArgs.any { it.contains(excludeCmdline, ignoreCase = true) }) {
+                    continue
+                }
                 val searchableText = buildString {
                     append(comm)
                     append(' ')

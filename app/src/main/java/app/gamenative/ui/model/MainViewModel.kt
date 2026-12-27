@@ -296,10 +296,74 @@ class MainViewModel @Inject constructor(
      * window on gamescope's Xwayland, which this X server never sees, so the daemon's published
      * frames stand in for the map (see [GameNativeDrm.GAME_CONTENT_FRAMES]). Without this every
      * gamescope quit looked like "no window" to [maybeOfferAiDebugRun] and to game_exited.
+     *
+     * It is also the gamescope counterpart of [onWindowMapped]'s launch-splash dismissal: the
+     * published game frames say the game is up, so the splash and its [BootProgress] launch timer
+     * end here. Without that the splash stayed up for the whole gamescope session, its live
+     * region read the elapsed launch time aloud every second, and the screen reader never went
+     * quiet once the game was on screen.
      */
     private val onGamescopeGameContent: (AndroidEvent.GamescopeGameContent) -> Unit = {
         if (!gameWindowSeen) Timber.i("gamescope session published game content; counting the game window as seen")
         gameWindowSeen = true
+        dismissBootingSplashFromSession()
+    }
+
+    /**
+     * A gamescope session only: ends the launch splash when the game's own process has run for
+     * [BOOT_GAME_SEEN_GRACE_MS], the same game-up rule the boot-ad exit watch uses. A gamescope
+     * session normally ends the splash on [AndroidEvent.GamescopeGameContent] (the daemon's
+     * published game frames), but a present path that publishes no frames never raises that
+     * event, and then the splash's live region reads the launch timer aloud every second for the
+     * whole session. This watch is only started for gamescope sessions
+     * ([AndroidEvent.GamescopeSessionStarted]); X11 keeps its mapped-window rule unchanged.
+     */
+    private var gamescopeSplashWatchJob: Job? = null
+
+    private val onGamescopeSessionStarted: (AndroidEvent.GamescopeSessionStarted) -> Unit = {
+        startGamescopeSplashWatch()
+    }
+
+    private fun startGamescopeSplashWatch() {
+        val appId = _state.value.launchedAppId
+        val exe = runCatching { ContainerUtils.getContainer(appContext, appId) }.getOrNull()?.executablePath
+            ?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase() ?: return
+        if (!exe.endsWith(".exe")) return
+        gamescopeSplashWatchJob?.cancel()
+        gamescopeSplashWatchJob = viewModelScope.launch(Dispatchers.IO) {
+            var seenAt = 0L
+            while (_state.value.showBootingSplash) {
+                delay(500)
+                // The gamescope wrapper's command line carries the guest command, exe path included,
+                // so only the guest's own wine processes (box64 and below) count here.
+                val running = WineProcessSnapshotHelper.readFromProc(excludeCmdline = "gamescope")
+                    .any { it.name.lowercase().endsWith(exe) }
+                if (!running) {
+                    seenAt = 0L
+                    continue
+                }
+                if (seenAt == 0L) seenAt = System.currentTimeMillis()
+                if (System.currentTimeMillis() - seenAt >= BOOT_GAME_SEEN_GRACE_MS) {
+                    PluviaApp.events.emit(AndroidEvent.ClearBootingSplash)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /**
+     * Ends the launch splash and its boot progress timer from a session signal, the way
+     * [onWindowMapped] does on X11: stop the boot-ad exit watch, hide the splash (which stops
+     * [BootProgress]) and broadcast ClearBootingSplash so every activity instance clears too.
+     */
+    private fun dismissBootingSplashFromSession() {
+        bootAwaitingGameWindow = false
+        bootingSplashTimeoutJob?.cancel()
+        bootingSplashTimeoutJob = null
+        setShowBootingSplash(false)
+        // See onClearBootingSplash's kdoc — broadcast so MainActivity's own instance clears
+        // too when this call is actually running on ImmersiveXrActivity's separate instance.
+        PluviaApp.events.emit(AndroidEvent.ClearBootingSplash)
     }
 
     private val onClearBootingSplash: (AndroidEvent.ClearBootingSplash) -> Unit = {
@@ -357,6 +421,7 @@ class MainViewModel @Inject constructor(
         PluviaApp.events.on<AndroidEvent.SetBootingSplashText, Unit>(onSetBootingSplashText)
         PluviaApp.events.on<AndroidEvent.ClearBootingSplash, Unit>(onClearBootingSplash)
         PluviaApp.events.on<AndroidEvent.GamescopeGameContent, Unit>(onGamescopeGameContent)
+        PluviaApp.events.on<AndroidEvent.GamescopeSessionStarted, Unit>(onGamescopeSessionStarted)
         PluviaApp.events.on<SteamEvent.Connected, Unit>(onSteamConnected)
         PluviaApp.events.on<SteamEvent.Disconnected, Unit>(onSteamDisconnected)
         PluviaApp.events.on<SteamEvent.RemotelyDisconnected, Unit>(onRemotelyDisconnected)
@@ -385,6 +450,7 @@ class MainViewModel @Inject constructor(
         PluviaApp.events.off<AndroidEvent.SetBootingSplashText, Unit>(onSetBootingSplashText)
         PluviaApp.events.off<AndroidEvent.ClearBootingSplash, Unit>(onClearBootingSplash)
         PluviaApp.events.off<AndroidEvent.GamescopeGameContent, Unit>(onGamescopeGameContent)
+        PluviaApp.events.off<AndroidEvent.GamescopeSessionStarted, Unit>(onGamescopeSessionStarted)
         PluviaApp.events.off<SteamEvent.Connected, Unit>(onSteamConnected)
         PluviaApp.events.off<SteamEvent.Disconnected, Unit>(onSteamDisconnected)
         PluviaApp.events.off<SteamEvent.RemotelyDisconnected, Unit>(onRemotelyDisconnected)
@@ -393,6 +459,7 @@ class MainViewModel @Inject constructor(
         PluviaApp.events.off<SteamEvent.LoggedOut, Unit>(onLoggedOut)
         PluviaApp.events.off<AndroidEvent.ServiceReady, Unit>(onServiceReady)
         connectionTimeoutJob?.cancel()
+        gamescopeSplashWatchJob?.cancel()
         BootProgress.stop()
     }
 
