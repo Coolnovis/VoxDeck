@@ -123,6 +123,14 @@ class MaliVenusTest {
     }
 
     @Test
+    fun `mali gamescope log gates name the shim driver route`() {
+        val envVars = com.winlator.core.envvars.EnvVars()
+        MaliVenus.applyGamescopeLogEnv(envVars)
+        assertEquals("1", envVars.get("GNDRM_LOG_VKSHIM"))
+        assertEquals("1", envVars.get("GNDRM_LOG_SHIM"))
+    }
+
+    @Test
     fun `venus sessions use the dxvk sarek mali build and other sessions keep their dxvk`() {
         // X11 and Gamescope Venus both bypass the wrapper SPIR-V pass (the Venus ICD drives the
         // Mali driver directly), so both use the Mali DXVK build.
@@ -137,16 +145,6 @@ class MaliVenusTest {
         assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "vkd3d-2.14.1"))
         assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "wined3d"))
         assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "cnc-ddraw-6.6"))
-    }
-
-    @Test
-    fun `x11 venus writes the dxvk log to C and the gamescope env is unchanged`() {
-        val dir = File("/data/venus")
-        val x11 = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = false)
-        assertTrue(x11.contains("DXVK_LOG_LEVEL=info"))
-        assertTrue(x11.contains("DXVK_LOG_PATH=C:/"))
-        val gamescope = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = true)
-        assertFalse(gamescope.any { it.startsWith("DXVK_LOG_") })
     }
 
     @Test
@@ -167,6 +165,19 @@ class MaliVenusTest {
         )
         // No guest env: the command is untouched.
         assertEquals(command, MaliVenus.gamescopeGuestCommand(command, emptyList(), modernAndroid = true))
+    }
+
+    @Test
+    fun `venus env writes the dxvk log to C on both routes`() {
+        val dir = File("/data/venus")
+        val x11 = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = false)
+        assertTrue(x11.contains("DXVK_LOG_LEVEL=info"))
+        assertTrue(x11.contains("DXVK_LOG_PATH=C:/"))
+        // Gamescope + Venus: the entries are in the guest env list, which the launcher puts on
+        // the guest command only, never on the gamescope/Xwayland session env.
+        val gamescope = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = true)
+        assertTrue(gamescope.contains("DXVK_LOG_LEVEL=info"))
+        assertTrue(gamescope.contains("DXVK_LOG_PATH=C:/"))
     }
 
     @Test

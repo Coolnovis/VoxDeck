@@ -190,7 +190,7 @@ object MaliVenus {
     /**
      * Venus env for the guest command only on the Gamescope + Venus route. Gamescope and Xwayland
      * keep the session's gamescope ICD (gn-vkshim + gndrm); only Wine/the game gets the Venus ICD,
-     * VN_DEBUG=vtest, VTEST_SOCKET_NAME and MESA_VK_WSI_DEBUG=sw.
+     * VN_DEBUG=vtest, VTEST_SOCKET_NAME, MESA_VK_WSI_DEBUG=sw and the DXVK log in C:.
      */
     @JvmStatic
     fun gamescopeGuestEnv(context: Context): List<String> {
@@ -202,6 +202,16 @@ object MaliVenus {
         )
         VenusTrace.log("guest env: " + entries.joinToString(" "))
         return entries
+    }
+
+    /**
+     * Turns on the Vulkan shim log gates in a Mali gamescope session, so wine_debug.log names the
+     * driver each process drives (the container's wrapper ICD or the system loader).
+     */
+    @JvmStatic
+    fun applyGamescopeLogEnv(envVars: EnvVars) {
+        envVars.put("GNDRM_LOG_VKSHIM", "1")
+        envVars.put("GNDRM_LOG_SHIM", "1")
     }
 
     /** Keeps a previously staged compat layer idle in a Mali session that uses the normal path. */

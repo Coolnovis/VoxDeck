@@ -643,6 +643,10 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         if (container != null && container.getGraphicsDriver() != null)
             envVars.put("GNDRM_DRIVER_TYPE", container.getGraphicsDriver());
 
+        // Mali: let the shim log which Vulkan driver gamescope, Xwayland and the guest each drive.
+        if (MaliVenus.isMali(context))
+            MaliVenus.applyGamescopeLogEnv(envVars);
+
         // Same source as gamescope's -W/-H and the daemon's mode; the panel is the fallback when the resolution is unreadable.
         int[] scanoutOutput = GamescopeSettings.scanoutSize(container);
         if (scanoutOutput == null)
