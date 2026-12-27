@@ -211,6 +211,7 @@ object ContainerUtils {
             hdrEnabled = PrefManager.hdrEnabled,
             gamescopeOutputResolution = PrefManager.gamescopeOutputResolution,
             gamescopeGuestGl = PrefManager.gamescopeGuestGl,
+            maliVenus = MaliVenus.decode(PrefManager.maliVenus),
             useSteamInput = PrefManager.useSteamInput,
             enableXInput = PrefManager.xinputEnabled,
 			enableDInput = PrefManager.dinputEnabled,
@@ -272,6 +273,7 @@ object ContainerUtils {
         PrefManager.hdrEnabled = containerData.hdrEnabled
         PrefManager.gamescopeOutputResolution = containerData.gamescopeOutputResolution
         PrefManager.gamescopeGuestGl = containerData.gamescopeGuestGl
+        PrefManager.maliVenus = MaliVenus.encode(containerData.maliVenus)
         PrefManager.disableMouseInput = containerData.disableMouseInput
         PrefManager.externalDisplayInputMode = containerData.externalDisplayMode
         PrefManager.externalDisplaySwap = containerData.externalDisplaySwap
@@ -434,7 +436,7 @@ object ContainerUtils {
             strictShaderMath = strictShaderMath,
             useDRI3 = container.isUseDRI3(),
             hdrEnabled = container.isHdrEnabled(),
-            maliVenus = container.getExtra(MaliVenus.EXTRA, "1") != "0",
+            maliVenus = MaliVenus.state(container),
             gamescopeOutputResolution = container.getExtra(
                 GamescopeSettings.EXTRA_OUTPUT_RESOLUTION,
                 GamescopeSettings.OUTPUT_RESOLUTION_DEFAULT,
@@ -866,7 +868,9 @@ object ContainerUtils {
         container.putExtra("sharpnessEffect", containerData.sharpnessEffect)
         container.putExtra(GamescopeSettings.EXTRA_OUTPUT_RESOLUTION, containerData.gamescopeOutputResolution)
         container.putExtra(GamescopeSettings.EXTRA_GUEST_GL, containerData.gamescopeGuestGl)
-        container.putExtra(MaliVenus.EXTRA, if (containerData.maliVenus) "1" else "0")
+        // Tri-state: write "1"/"0" only for an explicit choice and leave the extra unset for auto,
+        // so an auto container stays auto (Venus off on a G2-Ultra) after any save.
+        container.putExtra(MaliVenus.EXTRA, MaliVenus.encode(containerData.maliVenus).ifEmpty { null })
         container.putExtra("sharpnessLevel", containerData.sharpnessLevel.toString())
         container.putExtra("sharpnessDenoise", containerData.sharpnessDenoise.toString())
         container.putExtra("vibrationIntensity", containerData.vibrationIntensity.coerceIn(0, 100).toString())
@@ -1296,6 +1300,7 @@ object ContainerUtils {
                 hdrEnabled = PrefManager.hdrEnabled,
                 gamescopeOutputResolution = PrefManager.gamescopeOutputResolution,
                 gamescopeGuestGl = PrefManager.gamescopeGuestGl,
+                maliVenus = MaliVenus.decode(PrefManager.maliVenus),
                 videoMemorySize = PrefManager.videoMemorySize,
                 mouseWarpOverride = PrefManager.mouseWarpOverride,
                 enableXInput = PrefManager.xinputEnabled,

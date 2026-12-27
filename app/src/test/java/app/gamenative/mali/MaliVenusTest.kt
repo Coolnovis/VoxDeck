@@ -61,6 +61,28 @@ class MaliVenusTest {
     }
 
     @Test
+    fun `mali venus switch keeps auto unset and explicit choices separate`() {
+        // Stored form: "1" = explicit on, "0" = explicit off, absent/anything else = auto.
+        assertNull(MaliVenus.decode(""))
+        assertNull(MaliVenus.decode(null))
+        assertNull(MaliVenus.decode("auto"))
+        assertEquals(true, MaliVenus.decode("1"))
+        assertEquals(false, MaliVenus.decode("0"))
+        assertEquals("", MaliVenus.encode(null))
+        assertEquals("1", MaliVenus.encode(true))
+        assertEquals("0", MaliVenus.encode(false))
+
+        // Auto requests on but is not explicit, so the MaliAutoRoute rule still keeps it off on G2-Ultra.
+        assertEquals(true to false, MaliVenus.toggleFor(MaliVenus.decode("")))
+        assertFalse(MaliAutoRoute.venusStandsIn(available = true, hostVulkanOk = true, venusOn = true, venusExplicit = false, gpuName = "Mali-G2-Ultra"))
+        // Explicit on wins even on G2-Ultra; explicit off stays off on any Mali GPU.
+        assertEquals(true to true, MaliVenus.toggleFor(MaliVenus.decode("1")))
+        assertEquals(false to true, MaliVenus.toggleFor(MaliVenus.decode("0")))
+        assertTrue(MaliAutoRoute.venusStandsIn(available = true, hostVulkanOk = true, venusOn = true, venusExplicit = true, gpuName = "Mali-G2-Ultra"))
+        assertFalse(MaliAutoRoute.venusStandsIn(available = true, hostVulkanOk = true, venusOn = false, venusExplicit = true, gpuName = "Mali-G715"))
+    }
+
+    @Test
     fun `mali gamescope payload is staged on Mali gamescope sessions with or without venus`() {
         // Venus is not part of this choice: every Mali gamescope session uses the Mali payload.
         assertTrue(MaliVenus.maliGamescopePayload(mali = true, gamescopeSession = true))

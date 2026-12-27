@@ -36,17 +36,42 @@ object MaliVenus {
     fun isMali(context: Context): Boolean = isMaliRenderer(GPUInformation.getRenderer(context))
 
     /**
+     * Reads the stored switch value: "1" = explicit on, "0" = explicit off, anything else
+     * (unset) = auto. Auto requests Venus on but leaves the decision to
+     * [MaliAutoRoute.venusStandsIn], so it stays off on a G2-Ultra; only "1"/"0" are explicit.
+     */
+    @JvmStatic
+    fun decode(raw: String?): Boolean? = when (raw) {
+        "1" -> true
+        "0" -> false
+        else -> null
+    }
+
+    /** The stored form of a switch state: "1" on, "0" off, "" auto (the extra stays unset). */
+    @JvmStatic
+    fun encode(state: Boolean?): String = when {
+        state == true -> "1"
+        state == false -> "0"
+        else -> ""
+    }
+
+    /** Per-container switch state: null = auto (extra unset), true = explicit on, false = explicit off. */
+    @JvmStatic
+    fun state(container: Container?): Boolean? = decode(container?.getExtra(EXTRA, "") ?: "")
+
+    /**
      * Per-container toggle: unset = auto (on, unless the GPU stalls Venus), "1" = on, "0" = off.
      * Returns (on, explicit).
      */
     @JvmStatic
-    fun toggle(container: Container?): Pair<Boolean, Boolean> {
-        val raw = container?.getExtra(EXTRA, "") ?: ""
-        return when (raw) {
-            "1" -> true to true
-            "0" -> false to true
-            else -> true to false
-        }
+    fun toggle(container: Container?): Pair<Boolean, Boolean> = toggleFor(state(container))
+
+    /** (requested on, explicit) for a switch state; auto requests on but is not explicit. */
+    @JvmStatic
+    fun toggleFor(state: Boolean?): Pair<Boolean, Boolean> = when {
+        state == true -> true to true
+        state == false -> false to true
+        else -> true to false
     }
 
     @JvmStatic

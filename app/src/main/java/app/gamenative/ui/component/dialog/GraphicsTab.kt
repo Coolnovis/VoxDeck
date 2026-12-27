@@ -128,18 +128,34 @@ fun GraphicsTabContent(
             }
             // Mali only: route Vulkan through Venus (bionic ICD -> vtest server). Hidden on every other GPU.
             if (remember { MaliVenus.isMali(context) }) {
-                SettingsSwitch(
-                    colors = settingsTileColorsAlt(),
+                // Tri-state: Auto leaves the maliVenus extra unset, so the MaliAutoRoute rule decides
+                // (Venus off on a G2-Ultra); On and Off write an explicit "1"/"0".
+                SettingsListDropdown(
+                    colors = settingsTileColors(),
                     title = { Text(text = stringResource(R.string.mali_venus)) },
                     subtitle = { Text(text = stringResource(R.string.mali_venus_description)) },
-                    state = config.maliVenus,
-                    onCheckedChange = { checked ->
-                        state.config.value = config.copy(maliVenus = checked)
+                    value = when {
+                        config.maliVenus == null -> 0
+                        config.maliVenus == true -> 1
+                        else -> 2
+                    },
+                    items = listOf(
+                        stringResource(R.string.mali_venus_auto),
+                        stringResource(R.string.mali_venus_on),
+                        stringResource(R.string.mali_venus_off),
+                    ),
+                    onItemSelected = { idx ->
+                        val next = when (idx) {
+                            1 -> true
+                            2 -> false
+                            else -> null
+                        }
+                        state.config.value = config.copy(maliVenus = next)
                         VoxDeckSpeechRouter.announce(
-                            if (checked) {
-                                "Mali Venus graphics on for the next launch"
-                            } else {
-                                "Mali Venus graphics off for the next launch"
+                            when {
+                                next == null -> "Mali Venus graphics auto for the next launch"
+                                next == true -> "Mali Venus graphics on for the next launch"
+                                else -> "Mali Venus graphics off for the next launch"
                             },
                         )
                     },
