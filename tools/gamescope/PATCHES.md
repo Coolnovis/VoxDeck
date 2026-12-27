@@ -1,8 +1,16 @@
 # gamescope WSI and Mali/Venus patches (ported from DroidDeck)
 
-These patches come from DroidDeck's `tools/gamescope/patches` (gamescope 3.16.29). They are the
-WSI-layer patches (0117, 0119), the non-Adreno/Mali-Venus series (0920-0936) and the forwarded
-producer fence patches (0998, 0999). They are kept here as source for a patched gamescope build.
+`tools/gamescope/patches` carries two patch sets:
+
+* the bionic build train `0001`-`0059`, applied by `tools/gamescope/rebuild-payload.sh`:
+  `0001`-`0054` are GameNative/gamescope's upstream `android/patches/gamescope` patches at commit
+  `f604d2d` (copied unchanged), and `0055`-`0059` are VoxDeck additions (A59-A63). The wlroots
+  submodule patches W1-W4 from GameNative's `android/patches/wlroots` at the same commit are in
+  `tools/gamescope/patches/wlroots/`.
+* DroidDeck's `tools/gamescope/patches` (gamescope 3.16.29): the WSI-layer patches (0117, 0119),
+  the non-Adreno/Mali-Venus series (0920-0936) and the forwarded producer fence patches (0998,
+  0999). Only the train `0001`-`0059` is built by the current bionic recipe; the DroidDeck patches
+  are kept as source for the superseded DroidDeck-patched build described below.
 
 **Status in VoxDeck:** VoxDeck ships two bionic gamescope payloads in the APK assets
 (`app/src/main/assets/`):
@@ -26,7 +34,10 @@ producer fence patches (0998, 0999). They are kept here as source for a patched 
   main `49fde4326f` (4-argument `nativePointerAbsolute`, `nativeText`, `GNDRM_LOG_DAEMON`/
   `GNDRM_LOG_SHIM`); the old daemon stays as `libgamenative_drm.so` for non-Mali GPUs.
   `GamescopePayload` stages this payload for every Mali gamescope session (Venus on or off);
-  non-Mali GPUs stage the standard payload.
+  non-Mali GPUs stage the standard payload. The source, toolchain pins, hash list and rebuild
+  recipe for this payload are in `tools/gamescope/rebuild-payload.sh` and
+  `tools/gamescope/payload-20261227.2-mali.sha256` (see "Reproducible build and verification"
+  below).
 
 On the Gamescope + Venus route the ICD is split per process: gamescope and Xwayland use the normal
 Mali gamescope stack (the `adrenotools_gamescope` shim ICD + gndrm), and only the Wine/game command
@@ -49,6 +60,116 @@ focus, see A63), and the DroidDeck-patched Mali build `20261226.2-mali` are
 superseded and kept only in history; the patch notes below document those builds and the source
 patches kept in `tools/gamescope/patches`.
 
+### Reproducible build and verification (`20261227.2-mali`)
+
+Everything needed to rebuild the shipped payload is pinned in this repository. The entry points
+are `tools/gamescope/rebuild-payload.sh` and the hash/pin list
+`tools/gamescope/payload-20261227.2-mali.sha256`.
+
+**Origin.** The payload starts from GameNative's published payload
+`gamescope-gamenative-20261223.1.tzst` (18,371,891 bytes, sha256
+`9095c2449b454353d8f87d65e156839d884088b3ff287aa9bb7d6481b06f54f4`; primary URL
+`https://downloads.gamenative.app/gamescope-gamenative-20261223.1.tzst`, mirror
+`https://pub-9fcd5294bd0d4b85a9d73615bf98f3b5.r2.dev/gamescope-gamenative-20261223.1.tzst`).
+Every payload file except `bin/gamescope` and `bin/Xwayland` is byte-for-byte from that archive.
+`bin/gamescope` is rebuilt from `https://github.com/GameNative/gamescope.git` branch `gamenative`
+at commit `f604d2dd7237775de5193321f9806aa455bdcf3f` with all recursive submodules at their
+pinned commits (listed in the hash list), the patch train `0001`-`0059` in filename order
+(`tools/gamescope/patches`), and wlroots patches W1-W4 (`tools/gamescope/patches/wlroots`).
+`bin/Xwayland` is VoxDeck's rebuild from GameNative/xserver branch `gamenative-xwayland-24.1.15`
+(commit `982632c4ed47c551dcb9566116cb1c9114d9ab7e`) plus the changes listed under "Xwayland
+payload path" below; its sha256 is pinned, see the limitation below.
+Meson fetches two additional wrap sources during setup: `subprojects/stb` from
+`https://github.com/nothings/stb.git` commit `5736b15f7ea0ffb08dd38af21067c314d6a3aae9` (upstream
+`subprojects/stb.wrap`; the script verifies the checkout) and libdisplay-info's optional
+`subprojects/v4l-utils` wrap from `https://git.linuxtv.org/v4l-utils.git` commit
+`1316a80455ef70889bea89491f37cd69170f3ee7`, which is only used to build the `edid-decode` test
+tool and is not linked into gamescope; if that clone fails (as on the pinned build host), Meson
+disables it and the gamescope build is unchanged.
+
+**Build toolchain and flags.** Android NDK r27d (`27.3.13750724`) and GameNative's
+`termuxfs-aarch64.tar` with the pinned `android/ci/termux-prefix.sh` additions (pinned sources:
+wayland-protocols 1.49, luajit, hwdata 0.414, libXres 1.2.2, libxkbfile 1.1.3, xcb-util-wm 0.4.2,
+libfontenc 1.1.9, xtrans 1.6.0, libXfont2 2.0.9, libxcvt 0.1.3, Mesa 26.2.6 GL headers). Host
+tools: wayland-scanner 1.26.0, glslangValidator 14.0.0 (`glslang-tools` 14.0.0-2, `spirv-tools`
+2023.6~rc1-2), meson 1.13.1, ninja 1.13.2, GNU make, gcc/g++ 13.3.0 (Ubuntu 24.04 x86_64),
+plus the pinned m4/bison/flex/expat debs. The host pkg-config files are a stub `xwayland.pc`
+(version 24.1.15, `xwayland=/usr/bin/Xwayland`, all `have_*` false) and a `hwdata.pc` pointing at
+the termux prefix's `share/hwdata`; wlroots' ten `include/wayland-protocols/*-enum.h` headers are
+generated with `wayland-scanner enum-header` from the termux prefix's wayland-protocols XML.
+Gamescope's cross file is generated by upstream `android/cross/aarch64-linux-android.txt.in`.
+Meson setup is `meson setup build-android --cross-file android/cross/aarch64-linux-android.txt
+--native-file <native.ini> --buildtype=release -Ddrm_backend=enabled -Dsdl2_backend=disabled
+-Denable_openvr_support=false -Denable_gamescope_wsi_layer=false -Denable_tests=false
+-Denable_zenity=false -Dpipewire=disabled -Dinput_emulation=disabled -Davif_screenshots=disabled
+-Drt_cap=disabled -Dwlroots:backends= -Dwlroots:session=disabled` (the native file supplies the
+host pkg-config path for wayland-scanner/xwayland/hwdata). The build removes the empty
+` -Wl,-rpath, ` argument Meson emits in `build.ninja`, then runs
+`ninja -C build-android src/gamescope src/gamescopereaper`; only `src/gamescope` is copied into
+the payload (`bin/gamescopereaper` stays upstream `20261223.1`). The shipped `bin/gamescope`
+(sha256 `e49d87f2...`) embeds two compile-time paths from the original build host: the
+NDK path `/workspace/homes/3630e8b769e487be2966880f/tools/sdk/ndk/27.3.13750724` (in libc++
+hardening assertion file names) and the hwdata fallback path
+`/workspace/homes/3630e8b769e487be2966880f/termuxfs/aarch64/data/data/com.termux/files/usr/share/hwdata/pnp.ids`
+(used only when `GAMESCOPE_PNP_IDS_PATH` is unset). The script remaps its own work paths to these
+exact strings with `-fmacro-prefix-map` and by replacing the `-DHWDATA_PNP_IDS` value in
+`build.ninja`, so a rebuild in another directory gives the same bytes.
+The binary also embeds the version tag `205b52e+ (clang 18.0.4)` generated at Meson setup from
+`git describe --always --tags --dirty=+`. `205b52e` was a temporary local commit ("base
+0001-0058") on top of `f604d2d` with patches 0001-0058 committed (tree
+`639c0d960bf4075ca59ccf53fed5d9c301391d0a`), and patch 0059 left the tree dirty (`+`). It is
+not an upstream commit. The script recreates that exact commit (same tree, author/committer
+`tmp <tmp@example.com>` and date 2026-12-27T18:53:32+00:00; it checks the resulting hash),
+then applies 0059 and verifies that `GamescopeVersion.h` contains `205b52e+`.
+
+**Repack.** The stage is the extracted upstream payload with `bin/gamescope` and `bin/Xwayland`
+replaced, then `tar --sort=name --mtime=@1798329600 --owner=0 --group=0 --numeric-owner -C <stage>
+-cf - bin lib share tmp | zstd -19 -q` (GNU tar 1.35, zstd 1.5.5). `--mtime=@1798329600` is
+2026-12-27 00:00:00 UTC. With this recipe the rebuilt tree repacks to the shipped archive sha256
+`cf3fb841ec78820129e31cfd09a0d95bf356f2739caf444d7284b36fdac7d93a` (18,520,832 bytes).
+
+**How to remake.** From the repository root, on Linux x86_64:
+
+```
+bash tools/gamescope/rebuild-payload.sh
+```
+
+The script checks its host tools, downloads or reuses the pinned archives (cache default
+`~/.cache/voxdeck-gamescope`; `--cache DIR` to change), verifies every sha256, builds gamescope,
+assembles the payload from the upstream base plus the pinned `bin/Xwayland`, verifies all 893 file
+hashes and 15 symlinks, repacks, and compares the archive hash. The built payload is written to
+the work directory (`.../out/gamescope-gamenative-20261227.2-mali.tzst`; `--output FILE` selects
+another path; the tracked asset is not overwritten unless `--output` names it). Use `--work DIR`
+for a chosen fresh build directory, `--jobs N` for parallelism, and `--allow-diff` to exit 0 on a
+reported hash difference. A matching run prints `MATCH` and exits 0. If the hash differs, the
+script prints every differing file hash and tree metadata difference, byte offsets and differing
+strings/compiler comment for `bin/gamescope`, and whether the container only (tar/zstd version)
+differs, writes the built payload anyway, and exits 1 unless `--allow-diff` is given.
+
+**How to verify.** To check the checked-in archive, its contents and the patch train without a
+build or network:
+
+```
+bash tools/gamescope/rebuild-payload.sh --verify-only
+```
+
+It checks the archive and 42 patch files (38 in `0001`-`0059` plus 4 wlroots patches) against the
+repo paths in `tools/gamescope/payload-20261227.2-mali.sha256`, extracts the payload and checks
+all 893 regular-file hashes, 15 symlink targets, and that no extra regular files are present. The
+hash list also records the upstream commit/submodule pins, the Meson wrap pins (`stb` and the
+optional `v4l-utils`), the temporary build commit and embedded version tag, the xserver branch
+commit, the base payload URL/sha256, the repack mtime, and every toolchain/source archive URL and
+sha256.
+
+**Limitation: Xwayland is a pinned binary input.** The VoxDeck xserver changes described in
+"Xwayland payload path" are not in this repository and no xserver patch/build recipe is stored
+here, so `rebuild-payload.sh` does not rebuild `bin/Xwayland`. It verifies the pinned sha256
+`b3e027e7...` and copies `bin/Xwayland` from the shipped payload (`app/src/main/assets/...`)
+after checking the payload archive hash. Everything else in the payload is either rebuilt from
+the pinned gamescope source (`bin/gamescope`) or copied from the verified upstream base payload.
+Adding the xserver delta and its build to this repo would make that one file reproducible from
+source as well.
+
 ### A63 in the current Mali payload (`20261227.2-mali`)
 
 `bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0059
@@ -65,7 +186,7 @@ import), a commit whose fence the waiter refuses is still signaled, and a done c
 window that is not yet focused requests a focus reroll. It adds rate-limited `gamenative A63:`
 lines on stderr for the shm commit signal, the waiter fallback, commit done, and the focus
 reroll result. All other payload files are unchanged from upstream `20261223.1` (libraries, shim,
-daemon, Xwayland). The payload is `gamescope-gamenative-20261227.2-mali.tzst` (built 2026-12-27;
+daemon); `bin/Xwayland` is VoxDeck's rebuild. The payload is `gamescope-gamenative-20261227.2-mali.tzst` (built 2026-12-27;
 `bin/gamescope` sha256 `e49d87f2`), repacked with `--mtime=@1798329600` (2026-12-27 00:00 UTC).
 
 ### A62 in the previous Mali payload (`20261227.1-mali`)
@@ -97,8 +218,8 @@ backends are unchanged):
   device-local shadow and copies or blits it into the scan-out image, which then only needs
   TRANSFER_DST. When that pick does not exist the plain path stays.
 
-All other payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon,
-Xwayland). The payload is `gamescope-gamenative-20261227.1-mali.tzst` (built 2026-12-27;
+All other payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon);
+`bin/Xwayland` is VoxDeck's rebuild. The payload is `gamescope-gamenative-20261227.1-mali.tzst` (built 2026-12-27;
 `bin/gamescope` sha256 `92763b69`), repacked with
 `--mtime=@1798329600` (2026-12-27 00:00 UTC).
 
@@ -117,8 +238,8 @@ plain driver image whose dma-buf the daemon does not own, so the committed frame
 pool buffer the presenter could publish; vc31 stayed black and never raised a published frame
 (no `ClearBootingSplash`, no `GamescopeGameContent`). A61 applies the explicit layout only when
 the pool stride differs from `width * 4`; a padded stride keeps A51's behaviour. All other
-payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon, Xwayland). The
-build used the recipe below without the DroidDeck delta
+payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon); `bin/Xwayland`
+is VoxDeck's rebuild. The build used the recipe below without the DroidDeck delta
 (`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
 
 ### A60 in the previous Mali payload (`20261223.3-mali`)
@@ -136,8 +257,8 @@ AHardwareBuffer pinned in the app process that hosts the daemon) leaked per comm
 64-buffer pool was full; the log ended on the first `export-emu: pool allocation 1920x1080
 refused; driver create` fallback and the app closed. With A60 the shm import is a plain
 device-local image that is composited as before; the pool holds only the three output images.
-All other payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon,
-Xwayland). The build used the recipe below without the DroidDeck delta
+All other payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon);
+`bin/Xwayland` is VoxDeck's rebuild. The build used the recipe below without the DroidDeck delta
 (`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
 
 ### A59 in the previous Mali payload (`20261223.2-mali`)
@@ -148,8 +269,8 @@ addition. A59 is DroidDeck 0927: with no DRM node Xwayland has no glamor and com
 of `wl_shm` buffers over and over with new pixels; gamescope memoized one texture per `wlr_buffer`
 and a shm buffer's texture is a copy taken at import, so the screen stayed on the first frames.
 Only dma-buf textures are memoized now and a shm buffer is uploaded on every commit. All other
-payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon, Xwayland). The
-build used the recipe below without the DroidDeck delta (`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
+payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon); `bin/Xwayland`
+is VoxDeck's rebuild. The build used the recipe below without the DroidDeck delta (`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
 
 ### Xwayland payload path
 
@@ -174,8 +295,9 @@ The payload `bin/Xwayland` is rebuilt from GameNative/xserver branch `gamenative
 * `os/osinit.c`: the adm file uses `<prefix>/adm`.
 
 Build environment: NDK 27.3.13750724; Termux aarch64 prefix from `termuxfs-aarch64.tar` plus
-`android/ci/termux-prefix.sh` (needs host `m4`); host `wayland-scanner` 1.24 (its pkg-config file
-visible to the build and `hw/xwayland/meson.build`'s scanner lookup pointed at it);
+`android/ci/termux-prefix.sh` (needs host `m4`); host `wayland-scanner` 1.24 for that Xwayland build (its pkg-config file
+visible to the build and `hw/xwayland/meson.build`'s scanner lookup pointed at it; the gamescope
+rebuild uses 1.26.0);
 `android/build-xwayland.sh` environment with `GN_XWAYLAND_DEPS_PREFIX` pointing at the Termux
 prefix; after `meson setup`, remove the empty `-Wl,-rpath, ` from `build-android/build.ninja` and
 run `ninja -C build-android`. The result keeps the stock `NEEDED` list and 16 KB page alignment.
@@ -185,49 +307,28 @@ Payloads: the stock payload tree (GameNative `20261121.1`) and the Mali payload 
 tmp | zstd -19`) as `gamescope-gamenative-20261226.1-voxdeck.tzst` and
 `gamescope-gamenative-20261223.1-mali.tzst` (built 2026-12-23; `bin/Xwayland` sha256 `b3e027e7`).
 
-### Bionic build recipe (superseded DroidDeck-patched build)
+### Bionic build recipe (`bin/gamescope`)
 
-This was the recipe for the superseded `20261226.2-mali` payload (rebuilt gamescope `f604d2d` with
-the DroidDeck patches). The current Mali payload uses upstream GameNative's `20261223.1` gamescope
-instead; the recipe and patch notes are kept for reference.
+The current Mali payload (`20261227.2-mali`) rebuilds `bin/gamescope` with the recipe implemented
+by `tools/gamescope/rebuild-payload.sh` and described under "Reproducible build and verification"
+above: GameNative/gamescope `f604d2d` with all recursive submodules, patch train `0001`-`0059`
+from `tools/gamescope/patches`, wlroots patches W1-W4, NDK 27.3.13750724, the pinned Termux
+prefix and host tools, meson `--buildtype=release` with the options listed above,
+`ninja src/gamescope src/gamescopereaper`, and the deterministic `tar ... | zstd -19 -q` repack
+with `--mtime=@1798329600`. Only `src/gamescope` is put into the payload;
+`bin/gamescopereaper` stays upstream `20261223.1`. The older
+`android/build-gamescope.sh --setup-only` flow was used for earlier builds; its patch-train logic
+is the same (`0001`-`0054` apply to `f604d2d`; `0053` and `0054` are already in `f604d2d` and
+are skipped by the apply-or-reverse-check step).
 
-Source: `https://github.com/GameNative/gamescope`, branch `gamenative`, commit `f604d2d`
-(submodules including `thirdparty/SPIRV-Headers`). Build environment:
-
-* NDK 27.3.13750724; termux aarch64 prefix from GameNative's `termuxfs-aarch64.tar`
-  (`android/ci/termux-prefix.sh` builds wayland-protocols 1.49, luajit, hwdata, libXres,
-  libxkbfile, xcb-util-wm, libXfont2, libxcvt and GL headers).
-* Host tools: wayland-scanner 1.24, glslangValidator; a host `xwayland.pc` and a host hwdata.pc
-  are needed by wlroots/libdisplay-info (the prefix's own wayland-scanner is aarch64 and cannot
-  run on the build machine). wlroots' generated `include/wayland-protocols/*-enum.h` were made
-  with `wayland-scanner enum-header` because the prefix's wayland-protocols was built without a
-  host scanner.
-* `android/build-gamescope.sh --setup-only` applied the GameNative patch train (0001-0054);
-  wlroots patches W1-W4 (`android/patches/wlroots`) were applied to the wlroots submodule.
-  Then `tools/gamescope/bionic/droiddeck-on-gamenative.patch` (the DroidDeck delta adapted to
-  that tree, relative to GameNative's patched `src/`) was applied with `git apply`.
-  It touches only `src/rendervulkan.cpp`/`.hpp`, `src/steamcompmgr.cpp`, `src/waitable.h`,
-  `src/Backends/WaylandBackend.cpp`, `src/Backends/SDLBackend.cpp` and five new headers.
-* Meson options: `--cross-file android/cross/aarch64-linux-android.txt --buildtype=release
-  -Ddrm_backend=enabled -Dsdl2_backend=disabled -Denable_openvr_support=false
-  -Denable_gamescope_wsi_layer=false -Denable_tests=false -Denable_zenity=false
-  -Dpipewire=disabled -Dinput_emulation=disabled -Davif_screenshots=disabled -Drt_cap=disabled
-  -Dwlroots:backends= -Dwlroots:session=disabled -Dwlroots:examples=false`.
-* Build only the servers: `ninja -C build-android src/gamescope src/gamescopereaper`. The build
-  recipe must remove the empty ` -Wl,-rpath, ` argument Meson emits in `build.ninja` (lld then
-  reports `stray --end-group`); libliftoff examples are not built.
-* Payload: for `20261226.2-mali`, the then-current payload extracted, `bin/gamescope` replaced
-  with the built binary, repacked deterministically (`tar --sort=name --mtime=@<epoch> --owner=0
-  --group=0 --numeric-owner -C stage -cf - bin lib share tmp | zstd -19`) as the Mali payload
-  (`gamescope-gamenative-20261226.1-mali.tzst`, superseded by `20261226.2-mali.tzst` with the
-  rebuilt `bin/Xwayland`; then superseded by upstream `20261223.1` in
-  `gamescope-gamenative-20261223.1-mali.tzst`). For `20261227.1-mali` (A62), the
-  `20261223.4-mali` payload tree was extracted, `bin/gamescope` (patch train 0001-0058) replaced,
-  and the tree repacked with the same recipe as
-  `gamescope-gamenative-20261227.1-mali.tzst` (`--mtime=@1798329600`). For `20261227.2-mali`
-  (A63), the `20261227.1-mali` payload tree was extracted, `bin/gamescope` (patch train
-  0001-0059) replaced, and the tree repacked with the same recipe as
-  `gamescope-gamenative-20261227.2-mali.tzst` (`--mtime=@1798329600`).
+The superseded DroidDeck-patched `20261226.2-mali` payload added
+`tools/gamescope/bionic/droiddeck-on-gamenative.patch` (the DroidDeck delta adapted to that tree,
+relative to GameNative's patched `src/`; it touches only `src/rendervulkan.cpp`/`.hpp`,
+`src/steamcompmgr.cpp`, `src/waitable.h`, `src/Backends/WaylandBackend.cpp`,
+`src/Backends/SDLBackend.cpp` and five new headers) and the DroidDeck patches 0920-0936 over the
+GameNative train. Since `20261223.1-mali` the payloads rebuild only `bin/gamescope` from upstream
+`f604d2d` with the train `0001`-`0059` and no DroidDeck delta; the historical patch status table
+below documents that earlier build.
 
 ### Patch status in the superseded DroidDeck-patched build
 
@@ -250,7 +351,7 @@ Source: `https://github.com/GameNative/gamescope`, branch `gamenative`, commit `
 
 Descriptions below are DroidDeck's, with the app name adjusted.
 
-## WSI layer
+## VoxDeck train additions (0055-0059)
 
 - `0055-A59-shm-buffer-uploaded-every-commit.patch` (source copy in `tools/gamescope/patches`,
   port of DroidDeck 0927): in `import_commit`, check `wlr_buffer_get_dmabuf` before the buffer
@@ -278,6 +379,8 @@ Descriptions below are DroidDeck's, with the app name adjusted.
   a commit whose `AddWaitable` fails, request a focus reroll when a done commit's window is not
   focused, and log the commit/focus chain as `gamenative A63:` lines. See "A63 in the current
   Mali payload".
+
+## WSI layer
 
 - `0117-wsi-cache-present-bypass-check.patch`: `QueuePresentKHR` in the WSI layer calls
   `canBypassXWayland` for every swapchain on every present, making several synchronous X requests.

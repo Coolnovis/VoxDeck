@@ -103,9 +103,10 @@ running. `noshm` clears `wants_shm`/`has_mit_shm`, so `x11_present_to_x11_sw` us
 
 ## gamescope WSI patches and Mali payload
 
-`tools/gamescope/patches` carries the WSI-layer and Mali/Venus gamescope patches from DroidDeck
-(0117, 0119, 0920-0936, 0998, 0999) with `tools/gamescope/PATCHES.md`. VoxDeck ships two bionic
-gamescope payloads in `app/src/main/assets`:
+`tools/gamescope/patches` carries the GameNative/VoxDeck bionic build train `0001`-`0059` plus the
+WSI-layer and Mali/Venus gamescope patches from DroidDeck (0117, 0119, 0920-0936, 0998, 0999),
+with `tools/gamescope/PATCHES.md`. VoxDeck ships two bionic gamescope payloads in
+`app/src/main/assets`:
 
 * non-Mali GPUs stage `gamescope-gamenative-20261226.1-voxdeck.tzst` (unchanged standard payload
   with VoxDeck's rebuilt Xwayland);
@@ -124,6 +125,10 @@ gamescope payloads in `app/src/main/assets`:
   `libgamenative_drm.so` for non-Mali. The superseded `20261223.4-mali`, `20261223.3-mali` and
   DroidDeck-patched `20261226.2-mali` builds are
   documented in `PATCHES.md` for history.
+
+The source pins, hash list and rebuild/verify script for the Mali payload are
+`tools/gamescope/rebuild-payload.sh` and `tools/gamescope/payload-20261227.2-mali.sha256`; see
+`PATCHES.md`, "Reproducible build and verification".
 
 `GamescopePayload.ensure(context, mali = ...)` stages the payload per GPU and the Mali status line
 adds "Mali gamescope payload active." on every Mali gamescope session. On X11 with Venus the Venus
