@@ -184,7 +184,7 @@ class MaliVenusTest {
     fun `gamescope payload variant is separate per GPU`() {
         assertEquals("20261226.1-voxdeck", app.gamenative.display.GamescopePayload.versionFor(mali = false))
         assertEquals("gamescope-gamenative-20261226.1-voxdeck.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = false))
-        assertEquals("20261223.2-mali", app.gamenative.display.GamescopePayload.versionFor(mali = true))
-        assertEquals("gamescope-gamenative-20261223.2-mali.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = true))
+        assertEquals("20261223.3-mali", app.gamenative.display.GamescopePayload.versionFor(mali = true))
+        assertEquals("gamescope-gamenative-20261223.3-mali.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = true))
     }
 }

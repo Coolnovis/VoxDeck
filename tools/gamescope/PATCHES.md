@@ -11,11 +11,12 @@ producer fence patches (0998, 0999). They are kept here as source for a patched 
   unchanged from the previous VoxDeck set: GameNative `20261121.1` gamescope `b3b7d732`, the old
   WSI proxy `8bcc7d8e`, the old `libgndrm_shim.so`, the old daemon `libgamenative_drm.so`, plus
   VoxDeck's rebuilt `bin/Xwayland`.
-* `gamescope-gamenative-20261223.2-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
+* `gamescope-gamenative-20261223.3-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
   (gamescope `9bae61d2` with GameNative/gamescope#44's optional dma-buf export and modifiers,
   gn-vkshim WSI proxy `libadrenotools_gamescope.so` `4186083e` with AHB import for the gamescope
-  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`bc5bce0f`;
-  GameNative/gamescope `f604d2d` plus patch train 0001-0055, adding A59 = DroidDeck 0927) and
+  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`8d846ab6`;
+  GameNative/gamescope `f604d2d` plus patch train 0001-0056, adding A59 = DroidDeck 0927 and
+  A60 = shm imports are not scan-out images on a gamenative-drm session) and
   rebuilt `bin/Xwayland` (`b3e027e7`) swapped in. It is paired with the upstream daemon `libgamenative_drm_mali.so` from GameNative
   main `49fde4326f` (4-argument `nativePointerAbsolute`, `nativeText`, `GNDRM_LOG_DAEMON`/
   `GNDRM_LOG_SHIM`); the old daemon stays as `libgamenative_drm.so` for non-Mali GPUs.
@@ -33,12 +34,32 @@ session.
 Both payloads replace `bin/Xwayland` with a rebuild that takes the payload directory from
 `WLR_XWAYLAND` (see "Xwayland payload path" below). GameNative's published payload
 `gamescope-gamenative-20261121.1.tzst` remains only as a download fallback when a build ships no
-standard asset. The previous Mali payload `20261223.1-mali` (upstream gamescope `9bae61d2` without
-A59) and the DroidDeck-patched Mali build `20261226.2-mali` are superseded and kept only in
-history; the patch notes below document those builds and the source patches kept in
-`tools/gamescope/patches`.
+standard asset. The previous Mali payloads `20261223.1-mali` (upstream gamescope `9bae61d2`
+without A59/A60), `20261223.2-mali` (A59 only; the daemon scan-out pool filled with one
+1920x1080 buffer per shm commit) and the DroidDeck-patched Mali build `20261226.2-mali` are
+superseded and kept only in history; the patch notes below document those builds and the source
+patches kept in `tools/gamescope/patches`.
 
-### A59 in the current Mali payload (`20261223.2-mali`)
+### A60 in the current Mali payload (`20261223.3-mali`)
+
+`bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0056
+(0001-0055 as in `20261223.1`, plus A59, plus A60). A60
+(`0056-A60-shm-imports-are-not-scanout-images.patch`) stops the wlr_buffer shm import from asking
+for a flippable (exportable DRM-modifier) image on a gamenative-drm session (detected with the
+same weak `gamenative_drm_scanout_pitch` symbol A51 uses; real KMS sessions and the other
+backends keep the flippable import). On vc30 (A59 only), every shm commit created a new
+flippable texture, the gn-vkshim ICD backed it with a buffer from the daemon scan-out pool
+(export-emu), and the daemon retires a pool buffer only after it was published as a plane. A
+composited shm layer is never published, so one 1920x1080 pool buffer (8,359,936 bytes of
+AHardwareBuffer pinned in the app process that hosts the daemon) leaked per commit until the
+64-buffer pool was full; the log ended on the first `export-emu: pool allocation 1920x1080
+refused; driver create` fallback and the app closed. With A60 the shm import is a plain
+device-local image that is composited as before; the pool holds only the three output images.
+All other payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon,
+Xwayland). The build used the recipe below without the DroidDeck delta
+(`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
+
+### A59 in the previous Mali payload (`20261223.2-mali`)
 
 `bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0055 (the
 same tree and train that builds upstream `20261223.1`, gamescope `9bae61d2`), with A59 as the only
@@ -148,6 +169,11 @@ Descriptions below are DroidDeck's, with the app name adjusted.
   port of DroidDeck 0927): in `import_commit`, check `wlr_buffer_get_dmabuf` before the buffer
   memo lookup and memoize only dma-buf buffers, so a shm buffer's texture is refreshed on every
   commit.
+- `0056-A60-shm-imports-are-not-scanout-images.patch` (source copy in `tools/gamescope/patches`,
+  VoxDeck): in `vulkan_create_texture_from_wlr_buffer`, a shm import is created with
+  `bFlippable = gamenative_drm_scanout_pitch == nullptr`, so on a gamenative-drm session the
+  import is a plain device-local image instead of an exportable DRM-modifier image backed by a
+  daemon scan-out pool buffer. See "A60 in the current Mali payload".
 
 - `0117-wsi-cache-present-bypass-check.patch`: `QueuePresentKHR` in the WSI layer calls
   `canBypassXWayland` for every swapchain on every present, making several synchronous X requests.

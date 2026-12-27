@@ -109,10 +109,11 @@ gamescope payloads in `app/src/main/assets`:
 
 * non-Mali GPUs stage `gamescope-gamenative-20261226.1-voxdeck.tzst` (unchanged standard payload
   with VoxDeck's rebuilt Xwayland);
-* Mali GPUs stage `gamescope-gamenative-20261223.2-mali.tzst`: upstream GameNative `20261223.1`
+* Mali GPUs stage `gamescope-gamenative-20261223.3-mali.tzst`: upstream GameNative `20261223.1`
   (gn-vkshim WSI proxy `4186083e`, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt
-  `bin/gamescope` (`bc5bce0f`, adds A59 = DroidDeck 0927: shm buffers upload on every commit) and
-  `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
+  `bin/gamescope` (`8d846ab6`; adds A59 = DroidDeck 0927: shm buffers upload on every commit, and
+  A60: a shm import is not an exportable scan-out image on a gamenative-drm session, so it asks
+  the daemon scan-out pool for no buffer per commit) and `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
   `libgamenative_drm_mali.so` (GameNative main `49fde4326f`); the old daemon stays as
   `libgamenative_drm.so` for non-Mali. The superseded DroidDeck-patched `20261226.2-mali` build is
   documented in `PATCHES.md` for history.

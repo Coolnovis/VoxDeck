@@ -1,0 +1,42 @@
+A60 — a shm import is not a scan-out image on a gamenative-drm session
+
+The wlr_buffer shm import creates its texture with bFlippable. On a
+gamenative-drm session (modifiers on the backend, gn-vkshim as the ICD) a
+flippable image is an exportable DRM-modifier image: the ICD backs it with a
+buffer from the daemon's scan-out pool (export-emu) and gamescope imports its
+dma-buf as a framebuffer. Xwayland without glamor uploads every frame as a shm
+commit, and A59 made every shm commit a new texture, so the pool was asked for
+a new 1920x1080 buffer on every frame. The daemon retires a pool buffer only
+after it has been published as a plane, and a composited layer's texture is
+never published: 64 pool buffers (about 535 MB of AHardwareBuffers, pinned in
+the app process that hosts the daemon) filled the pool, and every later frame
+fell back to a driver-created exportable modifier image. vc30's log ends on the
+first such fallback (pool allocation refused; driver create) and the app
+closed.
+
+A shm texture is a copy, not something this backend scans out: the daemon's
+direct route is for the guest's own presented buffers (PresentMark). So the
+import asks for no export on a gamenative-drm session and the texture is a
+plain device-local image, composited as before. The weak
+gamenative_drm_scanout_pitch symbol is the shim-presence check A51 uses; a
+real KMS session and the other backends keep the flippable import.
+
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -5720,7 +5720,14 @@ gamescope::OwningRc<CVulkanTexture> vulkan_create_texture_from_wlr_buffer( struc
+ 	CVulkanTexture::createFlags texCreateFlags;
+ 	texCreateFlags.bSampled = true;
+ 	texCreateFlags.bTransferDst = true;
+-	texCreateFlags.bFlippable = true;
++	// gamenative A60: on a gamenative-drm session a flippable image is an
++	// exportable DRM-modifier image that the ICD backs with a buffer from the
++	// daemon's scan-out pool. A shm commit is composited, never published as a
++	// plane, so that buffer is never retired: one pool slot (an 8 MB
++	// AHardwareBuffer) leaked per commit until the pool was full. The direct
++	// route scans out the guest's own presented buffers, not this copy, so the
++	// import is a plain device-local image here.
++	texCreateFlags.bFlippable = gamenative_drm_scanout_pitch == nullptr;
+ 	if ( pTex->BInit( width, height, 1u, drmFormat, texCreateFlags, nullptr, 0, 0, nullptr, pBackendFb ) == false )
+ 		return nullptr;
+ 
