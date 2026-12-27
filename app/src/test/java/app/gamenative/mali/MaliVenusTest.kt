@@ -123,19 +123,20 @@ class MaliVenusTest {
     }
 
     @Test
-    fun `x11 venus uses the dxvk sarek mali build and other sessions keep their dxvk`() {
-        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "dxvk-async-1.10.3"))
-        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "dxvk"))
-        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "dxvk-1.10.3"))
-        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "DXVK-2.4.1-gplasync"))
+    fun `venus sessions use the dxvk sarek mali build and other sessions keep their dxvk`() {
+        // X11 and Gamescope Venus both bypass the wrapper SPIR-V pass (the Venus ICD drives the
+        // Mali driver directly), so both use the Mali DXVK build.
+        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-async-1.10.3"))
+        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk"))
+        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-1.10.3"))
+        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "DXVK-2.4.1-gplasync"))
         // Already on the Mali build: no change, so the session does not re-extract DXVK.
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "dxvk-1.11.1-sarek"))
-        // Gamescope Venus, Venus off, and non-DXVK wrappers keep what is configured.
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = true, x11 = false, dxwrapper = "dxvk-async-1.10.3"))
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = false, x11 = true, dxwrapper = "dxvk-async-1.10.3"))
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "vkd3d-2.14.1"))
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "wined3d"))
-        assertNull(MaliVenus.venusX11Dxvk(venusActive = true, x11 = true, dxwrapper = "cnc-ddraw-6.6"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-1.11.1-sarek"))
+        // Venus off and non-DXVK wrappers keep what is configured.
+        assertNull(MaliVenus.venusDxvk(venusActive = false, dxwrapper = "dxvk-async-1.10.3"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "vkd3d-2.14.1"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "wined3d"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "cnc-ddraw-6.6"))
     }
 
     @Test

@@ -2580,27 +2580,27 @@ fun XServerScreen(
                             RedistInstallerExtractor.clearCache()
                             RedistComponents.applyForLaunch(container, appId)
 
-                            // Mali Venus on X11 extracts the DXVK-Sarek Mali build instead of the
-                            // configured DXVK (see MaliVenus.venusX11Dxvk); stage it before DXVK
-                            // is extracted and before extractGraphicsDriverFiles reads the config.
-                            val venusX11Dxvk = MaliVenus.venusX11Dxvk(
+                            // Mali Venus (X11 and Gamescope) extracts the DXVK-Sarek Mali build
+                            // instead of the configured DXVK (see MaliVenus.venusDxvk); stage it
+                            // before DXVK is extracted and before extractGraphicsDriverFiles
+                            // reads the config.
+                            val venusDxvk = MaliVenus.venusDxvk(
                                 MaliVenus.decide(
                                     context,
                                     container,
                                     container.getContainerVariant().equals(Container.GLIBC, ignoreCase = true),
                                 ).venusActive,
-                                sessionDisplay == SessionDisplay.X11,
                                 xServerState.value.dxwrapper,
                             )
-                            if (venusX11Dxvk != null) {
+                            if (venusDxvk != null) {
                                 val config = DXVKHelper.parseConfig(xServerState.value.dxwrapperConfig?.toString())
-                                config.put("version", MaliVenus.VENUS_X11_DXVK_VERSION)
+                                config.put("version", MaliVenus.VENUS_DXVK_VERSION)
                                 Timber.i(
-                                    "MaliVenus: X11 Venus session extracts %s instead of %s",
-                                    venusX11Dxvk, xServerState.value.dxwrapper,
+                                    "MaliVenus: Venus session extracts %s instead of %s",
+                                    venusDxvk, xServerState.value.dxwrapper,
                                 )
                                 xServerState.value = xServerState.value.copy(
-                                    dxwrapper = venusX11Dxvk,
+                                    dxwrapper = venusDxvk,
                                     dxwrapperConfig = config,
                                 )
                             }
