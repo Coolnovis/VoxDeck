@@ -1,0 +1,512 @@
+A62 — present-path diagnostics and the pool-safe scan-out shadow on a gamenative-drm session
+
+The vc32 log (payload 20261223.4-mali, wine_debug.log (16)) shows the two
+startup blank textures and the cursor backed by daemon pool buffers and four
+ADDFB2 calls in total, and no output image (fmt=37 usage=0xd) and no committed
+frame: the present path never published a composed frame. That log cannot say
+where the present path stops. The daemon's own commit/publish lines go to
+logcat only, and gamescope logs nothing at the present / composite / scan-out
+boundary on this path, so "Present is never reached", "the composite has no
+output image" and "the commit or its flip event never completes" look alike.
+
+A62 adds rate-limited `gamenative A62:` lines on stderr (the session's
+wine_debug.log), only on a gamenative-drm session (GAMENATIVE_DRM_SOCKET set):
+the DRM format pick (primary/overlay format, storage-shadow flag, modifiers),
+paint_all (layer count, why a paint was skipped, held base commit), Wayland
+commit intake (no window, duplicate buffer ignored, texture import failed,
+commit accepted), liftoff prepare (a layer without a framebuffer, the
+assignment result, whether composition is needed), Present (layers and layer 0
+texture, the direct prepare, the composite result, the composite prepare),
+Commit (the atomic result, the flip wait begin/end), output-image creation
+(format, usage flags, failure, ready), output-image ensure failure, and
+vulkan_composite entry/exit.
+
+A62 also makes the scan-out image pool-safe. A61 made the output image a pool
+buffer (an AHardwareBuffer import in the ICD's export-emu route) and the
+composite shaders write the output image as a storage image (usage 0xd); the
+driver has never been shown to accept that AHardwareBuffer import with STORAGE
+usage, and a refusal leaves no output image at all. On a gamenative-drm
+session the DRM backend now takes the existing storage-shadow path whenever a
+copy-capable primary format with a usable shadow format exists
+(g_bOutputStorageShadow): the composite writes an optimal-tiled device-local
+shadow and copies or blits it into the scan-out image, which then only needs
+TRANSFER_DST. If that pick does not exist, the plain path stays unchanged, and
+nothing outside a gamenative-drm session changes.
+
+diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
+--- a/src/Backends/DRMBackend.cpp
++++ b/src/Backends/DRMBackend.cpp
+@@ -725,6 +725,34 @@
+ static constexpr VkFormatFeatureFlags k_uScanoutStorageFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+ static constexpr VkFormatFeatureFlags k_uScanoutCopyFeatures = VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+ 
++// gamenative A62: present-path diagnostics and the pool-safe scan-out shadow.
++// A gamenative-drm session scans out images that the ICD backs with buffers from
++// the daemon's AHardwareBuffer pool (export-emu), and stderr of this process is
++// the session's wine_debug.log. Every line is prefixed `gamenative A62:` and
++// rate limited: the first frames in full, then a sample, so a long session
++// cannot flood the log.
++static bool gamenative_a62_session()
++{
++	static const bool s_bSession = getenv( "GAMENATIVE_DRM_SOCKET" ) != nullptr;
++	return s_bSession;
++}
++
++static bool gamenative_a62_sample( uint32_t &uCounter, uint32_t uFirst, uint32_t uEvery )
++{
++	const uint32_t u = ++uCounter;
++	return u <= uFirst || ( uEvery != 0 && u % uEvery == 0 );
++}
++
++static const char *gamenative_a62_fourcc( uint32_t uFormat, char ( &szBuf )[5] )
++{
++	szBuf[0] = char( uFormat & 0xff );
++	szBuf[1] = char( ( uFormat >> 8 ) & 0xff );
++	szBuf[2] = char( ( uFormat >> 16 ) & 0xff );
++	szBuf[3] = char( ( uFormat >> 24 ) & 0xff );
++	szBuf[4] = '\0';
++	return szBuf;
++}
++
+ static uint32_t pick_plane_format( const struct wlr_drm_format_set *formats, uint32_t Xformat, uint32_t Aformat, VkFormatFeatureFlags neededFeatures, bool bNeedsStorageShadow = false )
+ {
+ 	uint32_t result = DRM_FORMAT_INVALID;
+@@ -1732,6 +1760,33 @@
+ 			char( g_nDRMFormat & 0xff ), char( ( g_nDRMFormat >> 8 ) & 0xff ), char( ( g_nDRMFormat >> 16 ) & 0xff ), char( ( g_nDRMFormat >> 24 ) & 0xff ));
+ 	}
+ 
++	// gamenative A62: on a gamenative-drm session the flippable scan-out images
++	// are backed by buffers from the daemon's AHardwareBuffer pool (the ICD's
++	// export-emu route). The composite shaders write the output image as a
++	// storage image; a pool buffer is a gralloc allocation imported as an
++	// AHardwareBuffer, and the driver can refuse that import with STORAGE usage
++	// (then no output image exists, every composite fails and nothing is ever
++	// presented). Composite into an optimal-tiled device-local storage shadow
++	// and copy it into the scan-out image instead: the pool-backed image then
++	// only needs TRANSFER_DST, and the shadow uses the driver's own optimal
++	// tiling. Taken only when the copy-capable pick and a shadow format both
++	// exist, so a driver that cannot do this keeps the plain path.
++	if ( gamenative_a62_session() && g_nDRMFormat != DRM_FORMAT_INVALID )
++	{
++		const uint32_t uShadowDRMFormat = pick_primary_format( &drm->primary_formats, k_uScanoutCopyFeatures, true );
++		if ( uShadowDRMFormat != DRM_FORMAT_INVALID )
++		{
++			if ( !g_bOutputStorageShadow )
++			{
++				char szFourcc[5];
++				fprintf( stderr, "gamenative A62: scan-out format %.4s (0x%08x) is pool-backed: compositing into a storage shadow and copying into the scan-out image\n",
++					gamenative_a62_fourcc( uShadowDRMFormat, szFourcc ), uShadowDRMFormat );
++			}
++			g_nDRMFormat = uShadowDRMFormat;
++			g_bOutputStorageShadow = true;
++		}
++	}
++
+ 	const VkFormatFeatureFlags uOverlayFeatures = g_bOutputStorageShadow ? k_uScanoutCopyFeatures : k_uScanoutStorageFeatures;
+ 	const bool bOverlayShadow = g_bOutputStorageShadow;
+ 	if (have_overlay_planes(drm)) {
+@@ -1773,6 +1828,14 @@
+ 		}
+ 	}
+ 
++	if ( gamenative_a62_session() )
++	{
++		char szPrimary[5];
++		fprintf( stderr, "gamenative A62: formats: primary=%.4s (0x%08x) overlay=0x%08x storage_shadow=%d primary_formats=%zu modifiers=%d\n",
++			gamenative_a62_fourcc( g_nDRMFormat, szPrimary ), g_nDRMFormat, g_nDRMFormatOverlay, int( g_bOutputStorageShadow ),
++			drm->primary_formats.len, int( drm->allow_modifiers ) );
++	}
++
+ 	// Create a pipe to wake the flip handler poll for immediate exit.
+ 	// Closing the write end will cause the read end to get POLLHUP.
+ 	if ( pipe2( g_page_flip_pipe_fds, O_CLOEXEC ) != 0 ) {
+@@ -3003,6 +3066,9 @@
+ 			if ( pDrmFb == nullptr )
+ 			{
+ 				drm_log.debugf("drm_prepare_liftoff: layer %d has no FB", i );
++				static uint32_t s_uA62NoFb = 0;
++				if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62NoFb, 6, 600 ) )
++					fprintf( stderr, "gamenative A62: liftoff layer %d has no framebuffer (tex=%p)\n", i, (void *)pLayer->tex.get() );
+ 				return -EINVAL;
+ 			}
+ 
+@@ -3195,11 +3261,15 @@
+ 		}
+ 	}
+ 
++	bool bA62NeedsComposition = false;
+ 	if ( ret == 0 )
+ 	{
+ 		// We don't support partial composition yet
+ 		if ( liftoff_output_needs_composition( drm->lo_output ) )
++		{
+ 			ret = -EINVAL;
++			bA62NeedsComposition = true;
++		}
+ 	}
+ 
+ 	// If we aren't modesetting and we got -EINVAL, that means that we
+@@ -3216,6 +3286,11 @@
+ 	else
+ 		drm_log.debugf( "can NOT drm present %i layers", frameInfo->layers.count() );
+ 
++	static uint32_t s_uA62Liftoff = 0;
++	if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62Liftoff, 10, 600 ) )
++		fprintf( stderr, "gamenative A62: liftoff %d layer(s) -> %d (needs_composition=%d modeset=%d)\n",
++			frameInfo->layers.count(), ret, int( bA62NeedsComposition ), int( needs_modeset ) );
++
+ 	return ret;
+ }
+ 
+@@ -4027,6 +4102,27 @@
+ 			bool bWasFirstFrame = s_bWasFirstFrame;
+ 			s_bWasFirstFrame = false;
+ 
++			static uint32_t s_uA62PresentCount = 0;
++			static uint32_t s_uA62PresentLog = 0;
++			static uint32_t s_uA62DirectLog = 0;
++			static uint32_t s_uA62CompositeLog = 0;
++			static uint32_t s_uA62FinalLog = 0;
++			const uint32_t uA62Present = ++s_uA62PresentCount;
++			if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62PresentLog, 6, 600 ) )
++			{
++				if ( pFrameInfo->layers.count() > 0 && pFrameInfo->layers.get( 0 ).tex )
++				{
++					const FrameInfo_t::Layer_t &l0 = pFrameInfo->layers.get( 0 );
++					fprintf( stderr, "gamenative A62: present #%u layers=%d l0: %ux%u drm=0x%08x fmt=%d fb=%d zpos=%d filter=%d\n",
++						uA62Present, pFrameInfo->layers.count(), l0.tex->width(), l0.tex->height(), l0.tex->drmFormat(), int( l0.tex->format() ),
++						int( l0.tex->GetBackendFb() != nullptr ), l0.zpos, int( l0.filter ) );
++				}
++				else
++				{
++					fprintf( stderr, "gamenative A62: present #%u layers=%d l0: no texture\n", uA62Present, pFrameInfo->layers.count() );
++				}
++			}
++
+ 			bool bDrewCursor = false;
+ 			for ( int i = 0; i < pFrameInfo->layers.count(); i++ )
+ 			{
+@@ -4089,6 +4185,9 @@
+ 					return 0;
+ 				else if ( g_DRM.needs_modeset )
+ 					g_DRM.pending.mode_id = pPendingModeId;
++
++				if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62DirectLog, 6, 600 ) )
++					fprintf( stderr, "gamenative A62: present #%u direct prepare -> %d\n", uA62Present, ret );
+ 			}
+ 
+ 			// Update to let the vblank manager know we are currently compositing.
+@@ -4198,6 +4297,10 @@
+ 
+ 			std::optional oCompositeResult = vulkan_composite( &compositeFrameInfo, nullptr, !bNeedsFullComposite );
+ 
++			if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62CompositeLog, 6, 600 ) )
++				fprintf( stderr, "gamenative A62: present #%u composite %s full=%d layers=%d partial=%d\n",
++					uA62Present, oCompositeResult ? "ok" : "FAILED", int( bNeedsFullComposite ), compositeFrameInfo.layers.count(), int( !bNeedsFullComposite ) );
++
+ 			m_bWasCompositing = true;
+ 
+ 			g_uCompositeDebug &= ~CompositeDebugFlag::Markers_Partial;
+@@ -4293,6 +4396,10 @@
+ 
+ 			int ret = drm_prepare( &g_DRM, bAsync, &presentCompFrameInfo );
+ 
++			if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62FinalLog, 12, 600 ) )
++				fprintf( stderr, "gamenative A62: present #%u composite prepare -> %d (layers=%d)\n",
++					uA62Present, ret, presentCompFrameInfo.layers.count() );
++
+ 			// Happens when we're VT-switched away
+ 			if ( ret == -EACCES )
+ 				return 0;
+@@ -4582,6 +4689,9 @@
+ 					s_bLogged = true;
+ 					drm_log.infof( "cursor: composite + cursor plane refused (%s), cursor composited in", strerror( -ret ) );
+ 				}
++				static uint32_t s_uA62CursorRefused = 0;
++				if ( gamenative_a62_session() && gamenative_a62_sample( s_uA62CursorRefused, 6, 600 ) )
++					fprintf( stderr, "gamenative A62: composite + cursor plane prepare -> %d, falling back to compositing the cursor in\n", ret );
+ 				m_pCompositeUnderCursor = nullptr;
+ 				m_pRefusedCursorTex = pFrameInfo->layers.get( nCursor ).tex;
+ 				return -EAGAIN;
+@@ -4640,6 +4750,14 @@
+ 			gpuvis_trace_printf( "flip commit %" PRIu64, (uint64_t)g_DRM.pConnector->PresentationFeedback().m_uQueuedPresents );
+ 
+ 			ret = drmModeAtomicCommit(drm->fd, drm->req, drm->flags, &m_PresentCtxs[uCurrentPresentCtx] );
++
++			static uint32_t s_uA62Commit = 0;
++			const uint32_t uA62Commit = ++s_uA62Commit;
++			const bool bA62CommitLog = gamenative_a62_session() && ( uA62Commit <= 6 || uA62Commit % 600 == 0 || ( ret != 0 && uA62Commit <= 60 ) );
++			if ( bA62CommitLog )
++				fprintf( stderr, "gamenative A62: commit #%u atomic -> %d flags=0x%x pageflip=%d pending=%u\n",
++					uA62Commit, ret, drm->flags, int( isPageFlip ), uNewPendingFlipCount );
++
+ 			if ( ret != 0 )
+ 			{
+ 				drm_log.errorf_errno( "flip error" );
+@@ -4714,8 +4832,12 @@
+ 
+ 			if ( isPageFlip )
+ 			{
++				if ( bA62CommitLog )
++					fprintf( stderr, "gamenative A62: commit #%u waiting for flip event %u\n", uA62Commit, uNewPendingFlipCount );
+ 				// Wait for bPendingFlip to change from true -> false.
+ 				drm->uPendingFlipCount.wait( uNewPendingFlipCount );
++				if ( bA62CommitLog )
++					fprintf( stderr, "gamenative A62: commit #%u flip event %u done\n", uA62Commit, uNewPendingFlipCount );
+ 				assert( drm->uPendingFlipCount == 0 );
+ 			}
+ 
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -4104,6 +4104,21 @@
+ 	return bRet;
+ }
+ 
++// gamenative A62: present-path diagnostics for a gamenative-drm session. stderr
++// of this process is the session's wine_debug.log; the lines are prefixed
++// `gamenative A62:` and rate limited.
++static bool gamenative_a62_vk_session()
++{
++	static const bool s_bSession = getenv( "GAMENATIVE_DRM_SOCKET" ) != nullptr;
++	return s_bSession;
++}
++
++static bool gamenative_a62_vk_sample( uint32_t &uCounter, uint32_t uFirst, uint32_t uEvery )
++{
++	const uint32_t u = ++uCounter;
++	return u <= uFirst || ( uEvery != 0 && u % uEvery == 0 );
++}
++
+ static bool vulkan_make_output_images( VulkanOutput_t *pOutput )
+ {
+ 	CVulkanTexture::createFlags outputImageflags;
+@@ -4153,10 +4168,16 @@
+ 	if ( g_uOutputRotation & 1u )
+ 		std::swap( uOutputWidth, uOutputHeight );
+ 
++	if ( gamenative_a62_vk_session() )
++		fprintf( stderr, "gamenative A62: make output images: fmt=0x%08x %ux%u output=%ux%u rotation=%u shadow=%d scanout-usage: tdst=%d storage=%d tsrc=%d sampled=%d\n",
++			uDRMFormat, uOutputWidth, uOutputHeight, g_nOutputWidth, g_nOutputHeight, g_uOutputRotation, int( g_bOutputStorageShadow ),
++			int( outputImageflags.bTransferDst ), int( outputImageflags.bStorage ), int( outputImageflags.bTransferSrc ), int( outputImageflags.bSampled ) );
++
+ 	pOutput->outputImages[0] = new CVulkanTexture();
+ 	bool bSuccess = pOutput->outputImages[0]->BInit( uOutputWidth, uOutputHeight, 1u, uDRMFormat, outputImageflags );
+ 	if ( bSuccess != true )
+ 	{
++		fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
+ 		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 		return false;
+ 	}
+@@ -4165,6 +4186,7 @@
+ 	bSuccess = pOutput->outputImages[1]->BInit( uOutputWidth, uOutputHeight, 1u, uDRMFormat, outputImageflags );
+ 	if ( bSuccess != true )
+ 	{
++		fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
+ 		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 		return false;
+ 	}
+@@ -4173,6 +4195,7 @@
+ 	bSuccess = pOutput->outputImages[2]->BInit( uOutputWidth, uOutputHeight, 1u, uDRMFormat, outputImageflags );
+ 	if ( bSuccess != true )
+ 	{
++		fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
+ 		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 		return false;
+ 	}
+@@ -4190,7 +4213,8 @@
+ 			pOutput->outputShadowImages[i] = new CVulkanTexture();
+ 			if ( !pOutput->outputShadowImages[i]->BInit( uOutputWidth, uOutputHeight, 1u, uShadowFormat, shadowImageFlags ) )
+ 			{
+-				vk_log.errorf( "failed to allocate the storage shadow of the KMS buffer" );
++				fprintf( stderr, "gamenative A62: storage shadow create FAILED (fmt=0x%08x)\n", uDRMFormat );
++		vk_log.errorf( "failed to allocate the storage shadow of the KMS buffer" );
+ 				return false;
+ 			}
+ 		}
+@@ -4209,7 +4233,8 @@
+ 		bool bSuccess = pOutput->outputImagesPartialOverlay[0]->BInit( uOutputWidth, uOutputHeight, 1u, uPartialDRMFormat, outputImageflags, nullptr, 0, 0, pOutput->outputImages[0].get() );
+ 		if ( bSuccess != true )
+ 		{
+-			vk_log.errorf( "failed to allocate buffer for KMS" );
++			fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
++		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 			return false;
+ 		}
+ 
+@@ -4217,7 +4242,8 @@
+ 		bSuccess = pOutput->outputImagesPartialOverlay[1]->BInit( uOutputWidth, uOutputHeight, 1u, uPartialDRMFormat, outputImageflags, nullptr, 0, 0, pOutput->outputImages[1].get() );
+ 		if ( bSuccess != true )
+ 		{
+-			vk_log.errorf( "failed to allocate buffer for KMS" );
++			fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
++		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 			return false;
+ 		}
+ 
+@@ -4225,7 +4251,8 @@
+ 		bSuccess = pOutput->outputImagesPartialOverlay[2]->BInit( uOutputWidth, uOutputHeight, 1u, uPartialDRMFormat, outputImageflags, nullptr, 0, 0, pOutput->outputImages[2].get() );
+ 		if ( bSuccess != true )
+ 		{
+-			vk_log.errorf( "failed to allocate buffer for KMS" );
++			fprintf( stderr, "gamenative A62: scan-out output image create FAILED (fmt=0x%08x shadow=%d)\n", uDRMFormat, int( g_bOutputStorageShadow ) );
++		vk_log.errorf( "failed to allocate buffer for KMS" );
+ 			return false;
+ 		}
+ 
+@@ -4249,6 +4276,9 @@
+ 		}
+ 	}
+ 
++	if ( gamenative_a62_vk_session() )
++		fprintf( stderr, "gamenative A62: output images ready: scanout fmt=0x%08x %ux%u shadow=%d\n", uDRMFormat, uOutputWidth, uOutputHeight, int( g_bOutputStorageShadow ) );
++
+ 	return true;
+ }
+ 
+@@ -4274,6 +4304,8 @@
+ 	// A half-made set would pass the check above, so the next use tries again from nothing.
+ 	pOutput->outputImages.clear();
+ 	pOutput->outputImagesPartialOverlay.clear();
++	if ( gamenative_a62_vk_session() )
++		fprintf( stderr, "gamenative A62: output images NOT available, the composite cannot run\n" );
+ 	return false;
+ }
+ 
+@@ -5134,6 +5166,27 @@
+ 
+ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pPipewireTexture, bool partial, gamescope::Rc<CVulkanTexture> pOutputOverride, bool increment, std::unique_ptr<CVulkanCmdBuffer> pInCommandBuffer )
+ {
++	static uint32_t s_uA62Composite = 0;
++	static uint32_t s_uA62CompositeLog = 0;
++	const uint32_t uA62Composite = ++s_uA62Composite;
++	const bool bA62CompositeLog = gamenative_a62_vk_session() && gamenative_a62_vk_sample( s_uA62CompositeLog, 4, 600 );
++	if ( bA62CompositeLog )
++	{
++		const bool bOutputImages = !g_output.outputImages.empty() && g_output.outputImages[0] != nullptr;
++		if ( frameInfo->layers.count() > 0 && frameInfo->layers.get( 0 ).tex )
++		{
++			const FrameInfo_t::Layer_t &l0 = frameInfo->layers.get( 0 );
++			fprintf( stderr, "gamenative A62: composite #%u layers=%d partial=%d l0: %ux%u drm=0x%08x fmt=%d fb=%d outputImages=%d shadow=%d\n",
++				uA62Composite, frameInfo->layers.count(), int( partial ), l0.tex->width(), l0.tex->height(), l0.tex->drmFormat(), int( l0.tex->format() ),
++				int( l0.tex->GetBackendFb() != nullptr ), int( bOutputImages ), int( g_bOutputStorageShadow ) );
++		}
++		else
++		{
++			fprintf( stderr, "gamenative A62: composite #%u layers=%d partial=%d l0: no texture outputImages=%d\n",
++				uA62Composite, frameInfo->layers.count(), int( partial ), int( bOutputImages ) );
++		}
++	}
++
+ 	EOTF outputTF = frameInfo->outputEncodingEOTF;
+ 	if (!frameInfo->applyOutputColorMgmt)
+ 		outputTF = EOTF_Count; //Disable blending stuff.
+@@ -5413,6 +5466,8 @@
+ 	}
+ 
+ 	uint64_t sequence = g_device.submit(std::move(cmdBuffer));
++	if ( bA62CompositeLog )
++		fprintf( stderr, "gamenative A62: composite #%u submitted seq=%llu\n", uA62Composite, (unsigned long long)sequence );
+ 	if ( oTimingSlot )
+ 		g_CompositeTiming.pending.back().ulSeqNo = sequence;
+ 
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3142,6 +3142,21 @@
+ gamescope::ConVar<bool> cv_paint_cursor_plane{ "paint_cursor_plane", true };
+ gamescope::ConVar<bool> cv_paint_mura_plane{ "paint_mura_plane", true };
+ 
++// gamenative A62: paint / Wayland-commit diagnostics for a gamenative-drm
++// session. stderr of this process is the session's wine_debug.log; the lines
++// are prefixed `gamenative A62:` and rate limited.
++static bool gamenative_a62_paint_session()
++{
++	static const bool s_bSession = getenv( "GAMENATIVE_DRM_SOCKET" ) != nullptr;
++	return s_bSession;
++}
++
++static bool gamenative_a62_paint_sample( uint32_t &uCounter, uint32_t uFirst, uint32_t uEvery )
++{
++	const uint32_t u = ++uCounter;
++	return u <= uFirst || ( uEvery != 0 && u % uEvery == 0 );
++}
++
+ static void
+ paint_all( global_focus_t *pFocus, bool async )
+ {
+@@ -3424,6 +3439,29 @@
+ 			&frameInfo);
+ 	}
+ 
++	{
++		static uint32_t s_uA62PaintAll = 0;
++		static uint32_t s_uA62PaintEmitted = 0;
++		static uint32_t s_uA62PaintEmpty = 0;
++		const uint32_t uA62Paint = ++s_uA62PaintAll;
++		const bool bA62Paused = GetBackend()->IsPaused();
++		if ( gamenative_a62_paint_session() )
++		{
++			if ( bValidContents && !bA62Paused )
++			{
++				if ( gamenative_a62_paint_sample( s_uA62PaintEmitted, 4, 600 ) )
++					fprintf( stderr, "gamenative A62: paint #%u layers=%d focus=%p -> present\n",
++						uA62Paint, frameInfo.layers.count(), (void *)w );
++			}
++			else if ( gamenative_a62_paint_sample( s_uA62PaintEmpty, 4, 600 ) )
++			{
++				fprintf( stderr, "gamenative A62: paint #%u layers=%d focus=%p skipped: valid=%d paused=%d heldBase=%d\n",
++					uA62Paint, frameInfo.layers.count(), (void *)w, int( bValidContents ), int( bA62Paused ),
++					int( pFocus->HeldCommits[ HELD_COMMIT_BASE ] != nullptr ) );
++			}
++		}
++	}
++
+ 	if ( !bValidContents || GetBackend()->IsPaused() )
+ 	{
+ 		return;
+@@ -8365,6 +8403,11 @@
+ 			// presentation_feedbacks cleared by wlserver_presentation_feedback_discard
+ 		}
+ 
++		{
++			static uint32_t s_uA62NoWin = 0;
++			if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA62NoWin, 6, 600 ) )
++				fprintf( stderr, "gamenative A62: wayland commit with no window (%ux%u), dropped\n", buf->width, buf->height );
++		}
+ 		xwm_log.errorf( "waylandres but no win" );
+ 		return;
+ 	}
+@@ -8415,6 +8458,11 @@
+ 		wlserver_lock();
+ 		wlr_buffer_unlock( buf );
+ 		wlserver_unlock();
++		{
++			static uint32_t s_uA62Dup = 0;
++			if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA62Dup, 4, 600 ) )
++				fprintf( stderr, "gamenative A62: commit ignored, the same buffer is already queued (%ux%u)\n", buf->width, buf->height );
++		}
+ 		xwm_log.debugf( "got the same buffer committed twice, ignoring." );
+ 
+ 		// If we have a duplicated commit + frame callback, ensure that is signalled.
+@@ -8438,10 +8486,20 @@
+ 
+ 	if ( newCommit == nullptr )
+ 	{
++		static uint32_t s_uA62ImportFailed = 0;
++		if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA62ImportFailed, 6, 600 ) )
++			fprintf( stderr, "gamenative A62: commit for win=%p DROPPED: texture import failed (%ux%u)\n", (void *)w, buf->width, buf->height );
+ 		// Import failed to import, early exit.
+ 		return;
+ 	}
+ 
++	{
++		static uint32_t s_uA62Accepted = 0;
++		if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA62Accepted, 6, 600 ) )
++			fprintf( stderr, "gamenative A62: commit accepted for win=%p %ux%u tex=%ux%u drm=0x%08x\n",
++				(void *)w, buf->width, buf->height, newCommit->vulkanTex->width(), newCommit->vulkanTex->height(), newCommit->vulkanTex->drmFormat() );
++	}
++
+ 	int fence = -1;
+ 	global_focus_t *pCurrentFocus = GetCurrentFocus();
+ 

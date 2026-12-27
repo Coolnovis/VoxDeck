@@ -109,15 +109,18 @@ gamescope payloads in `app/src/main/assets`:
 
 * non-Mali GPUs stage `gamescope-gamenative-20261226.1-voxdeck.tzst` (unchanged standard payload
   with VoxDeck's rebuilt Xwayland);
-* Mali GPUs stage `gamescope-gamenative-20261223.4-mali.tzst`: upstream GameNative `20261223.1`
+* Mali GPUs stage `gamescope-gamenative-20261227.1-mali.tzst`: upstream GameNative `20261223.1`
   (gn-vkshim WSI proxy `4186083e`, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt
-  `bin/gamescope` (`265a5b6d`; adds A59 = DroidDeck 0927: shm buffers upload on every commit, and
+  `bin/gamescope` (`92763b69`; adds A59 = DroidDeck 0927: shm buffers upload on every commit, and
   A60: a shm import is not an exportable scan-out image on a gamenative-drm session, so it asks
-  the daemon scan-out pool for no buffer per commit, and A61: a scan-out image whose pool row
+  the daemon scan-out pool for no buffer per commit, A61: a scan-out image whose pool row
   stride is the tight pitch keeps its DRM modifier list, so the gn-vkshim ICD backs it with a
-  daemon pool buffer the presenter publishes) and `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
+  daemon pool buffer the presenter publishes, and A62: present-path diagnostics on stderr and the
+  pool-safe scan-out storage shadow, so the pool-backed scan-out image only needs TRANSFER_DST)
+  and `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
   `libgamenative_drm_mali.so` (GameNative main `49fde4326f`); the old daemon stays as
-  `libgamenative_drm.so` for non-Mali. The superseded `20261223.3-mali` and DroidDeck-patched `20261226.2-mali` builds are
+  `libgamenative_drm.so` for non-Mali. The superseded `20261223.4-mali`, `20261223.3-mali` and
+  DroidDeck-patched `20261226.2-mali` builds are
   documented in `PATCHES.md` for history.
 
 `GamescopePayload.ensure(context, mali = ...)` stages the payload per GPU and the Mali status line

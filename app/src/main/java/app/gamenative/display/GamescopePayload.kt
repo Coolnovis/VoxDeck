@@ -19,7 +19,9 @@ import java.io.File
  *    rebuilt `bin/gamescope` (A59: shm buffers upload on every commit, DroidDeck 0927; A60: a
  *    shm import is a plain device-local image on a gamenative-drm session, not a scan-out pool
  *    buffer per commit; A61: a scan-out image whose pool stride is the tight pitch keeps its
- *    DRM modifier list, so the gn-vkshim ICD backs it with a daemon pool buffer) and
+ *    DRM modifier list, so the gn-vkshim ICD backs it with a daemon pool buffer; A62:
+ *    present-path diagnostics and the pool-safe scan-out storage shadow on a gamenative-drm
+ *    session) and
  *    `bin/Xwayland` swapped in. It carries the Android 17 Mali fixes (optional dma-buf
  *    export and modifiers in gamescope, AHB import for gamescope in the WSI proxy) and must run
  *    with the matching upstream daemon (`libgamenative_drm_mali.so`) and `libgndrm_shim.so`; see
@@ -35,7 +37,7 @@ import java.io.File
 object GamescopePayload {
     const val VERSION = "20261226.1-voxdeck"
     const val ARCHIVE = "gamescope-gamenative-$VERSION.tzst"
-    const val MALI_VERSION = "20261223.4-mali"
+    const val MALI_VERSION = "20261227.1-mali"
     const val MALI_ARCHIVE = "gamescope-gamenative-$MALI_VERSION.tzst"
     /** GameNative's published payload; the download fallback when [ARCHIVE] is not shipped. */
     const val PUBLISHED_VERSION = "20261121.1"
