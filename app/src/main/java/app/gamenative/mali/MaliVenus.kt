@@ -86,6 +86,33 @@ object MaliVenus {
     fun maliGamescopePayload(mali: Boolean, gamescopeSession: Boolean): Boolean =
         mali && gamescopeSession
 
+    /** DXVK build the Mali Venus route uses on X11: DXVK-Sarek v1.11.1 "Mali GPU Fix". */
+    const val VENUS_X11_DXVK_VERSION = "1.11.1-sarek"
+    const val VENUS_X11_DXVK = "dxvk-$VENUS_X11_DXVK_VERSION"
+
+    /**
+     * The dxwrapper id a Mali Venus X11 session must extract instead of the configured one, or
+     * null to keep the configured wrapper unchanged.
+     *
+     * The Venus ICD sends DXVK's SPIR-V to the phone's Mali driver directly; the bionic Vulkan
+     * wrapper's SPIR-V passes never run there. DXVK 1.10.x wraps every texture fetch in an
+     * OpSelect whose condition is an OpConstantComposite bool vector built from a specialization
+     * constant. The Mali shader compiler miscompiles that vector: the fetch reads as unbound and
+     * returns zero, so the frame DXVK presents is black. The wrapper works around it with
+     * SPIRV-Tools' FixMaliSpecConstantCompositePass; DXVK-Sarek's Mali build avoids the pattern
+     * (it disables the unbound-texture optimization for vendor ID 0x13B5, which Venus reports
+     * from the host GPU). Only a Mali Venus session on X11 changes: gamescope keeps its DXVK,
+     * non-Mali GPUs and non-Venus sessions keep the configured wrapper, and wrappers that are not
+     * DXVK (WineD3D, VKD3D, CNC DDraw) are left alone.
+     */
+    @JvmStatic
+    fun venusX11Dxvk(venusActive: Boolean, x11: Boolean, dxwrapper: String): String? {
+        if (!venusActive || !x11) return null
+        val id = dxwrapper.trim().lowercase()
+        if (!id.startsWith("dxvk")) return null
+        return if (id == VENUS_X11_DXVK) null else VENUS_X11_DXVK
+    }
+
     /**
      * The spoken/logged status of the route. Null on every GPU that is not Mali: the normal path
      * is unchanged there. [probeFailure] names the failed host Vulkan check; [maliGamescope] is

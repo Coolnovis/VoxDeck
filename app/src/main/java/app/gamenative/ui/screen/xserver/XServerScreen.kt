@@ -2580,6 +2580,31 @@ fun XServerScreen(
                             RedistInstallerExtractor.clearCache()
                             RedistComponents.applyForLaunch(container, appId)
 
+                            // Mali Venus on X11 extracts the DXVK-Sarek Mali build instead of the
+                            // configured DXVK (see MaliVenus.venusX11Dxvk); stage it before DXVK
+                            // is extracted and before extractGraphicsDriverFiles reads the config.
+                            val venusX11Dxvk = MaliVenus.venusX11Dxvk(
+                                MaliVenus.decide(
+                                    context,
+                                    container,
+                                    container.getContainerVariant().equals(Container.GLIBC, ignoreCase = true),
+                                ).venusActive,
+                                sessionDisplay == SessionDisplay.X11,
+                                xServerState.value.dxwrapper,
+                            )
+                            if (venusX11Dxvk != null) {
+                                val config = DXVKHelper.parseConfig(xServerState.value.dxwrapperConfig?.toString())
+                                config.put("version", MaliVenus.VENUS_X11_DXVK_VERSION)
+                                Timber.i(
+                                    "MaliVenus: X11 Venus session extracts %s instead of %s",
+                                    venusX11Dxvk, xServerState.value.dxwrapper,
+                                )
+                                xServerState.value = xServerState.value.copy(
+                                    dxwrapper = venusX11Dxvk,
+                                    dxwrapperConfig = config,
+                                )
+                            }
+
                             BootProgress.phase(BootProgress.Phase.WINE_FILES)
                             runBlocking {
                                 setupWineSystemFiles(
@@ -4743,6 +4768,7 @@ private fun setupXEnvironment(
         VenusTrace.start(
             traceFile,
             "session app=$appId display=$sessionDisplay driver=${xServerState.value.graphicsDriver} " +
+                "dxvk=${xServerState.value.dxwrapper} " +
                 "displayRenderer=${container?.displayRenderer} presentMode=${container?.rendererPresentMode} " +
                 "wsiDebug=${VenusComponent.wsiDebug(sessionDisplay == SessionDisplay.GAMESCOPE)}",
         )
