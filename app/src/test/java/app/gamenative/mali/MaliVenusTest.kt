@@ -149,6 +149,26 @@ class MaliVenusTest {
     }
 
     @Test
+    fun `gamescope guest env runs box64 through linker64 on modern android only`() {
+        val guestEnv = listOf("VK_ICD_FILENAMES=/data/venus/virtio_icd.json", "VN_DEBUG=vtest")
+        val command = "/data/usr/bin/box64 wine explorer.exe"
+        // Modern Android: env -> linker64 -> app-data box64 (W^X refuses a direct execve).
+        assertEquals(
+            "/system/bin/env VK_ICD_FILENAMES=/data/venus/virtio_icd.json VN_DEBUG=vtest" +
+                " /system/bin/linker64 /data/usr/bin/box64 wine explorer.exe",
+            MaliVenus.gamescopeGuestCommand(command, guestEnv, modernAndroid = true),
+        )
+        // Legacy Android: direct exec, as before.
+        assertEquals(
+            "/system/bin/env VK_ICD_FILENAMES=/data/venus/virtio_icd.json VN_DEBUG=vtest" +
+                " /data/usr/bin/box64 wine explorer.exe",
+            MaliVenus.gamescopeGuestCommand(command, guestEnv, modernAndroid = false),
+        )
+        // No guest env: the command is untouched.
+        assertEquals(command, MaliVenus.gamescopeGuestCommand(command, emptyList(), modernAndroid = true))
+    }
+
+    @Test
     fun `gamescope payload variant is separate per GPU`() {
         assertEquals("20261226.1-voxdeck", app.gamenative.display.GamescopePayload.versionFor(mali = false))
         assertEquals("gamescope-gamenative-20261226.1-voxdeck.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = false))

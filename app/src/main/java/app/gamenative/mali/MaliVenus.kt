@@ -90,6 +90,9 @@ object MaliVenus {
     const val VENUS_X11_DXVK_VERSION = "1.11.1-sarek"
     const val VENUS_X11_DXVK = "dxvk-$VENUS_X11_DXVK_VERSION"
 
+    /** The system linker that runs an app-data binary on the modern Android variant. */
+    const val LINKER64 = "/system/bin/linker64"
+
     /**
      * The dxwrapper id a Mali Venus X11 session must extract instead of the configured one, or
      * null to keep the configured wrapper unchanged.
@@ -111,6 +114,24 @@ object MaliVenus {
         val id = dxwrapper.trim().lowercase()
         if (!id.startsWith("dxvk")) return null
         return if (id == VENUS_X11_DXVK) null else VENUS_X11_DXVK
+    }
+
+    /**
+     * The Gamescope guest command with the extra Venus [guestEnv] entries in front of [command]
+     * (the app-data box64/wine command).
+     *
+     * On the modern Android variant /system/bin/env must run box64 through /system/bin/linker64:
+     * W^X refuses execve() of an app-data binary, so env itself would exit 126 and gamescope's
+     * reaper would end the session before the game starts. The legacy variant keeps the direct
+     * form. An empty [guestEnv] returns [command] unchanged.
+     */
+    @JvmStatic
+    fun gamescopeGuestCommand(command: String, guestEnv: List<String>, modernAndroid: Boolean): String {
+        if (guestEnv.isEmpty()) return command
+        val sb = StringBuilder("/system/bin/env")
+        for (entry in guestEnv) sb.append(' ').append(entry)
+        if (modernAndroid) sb.append(' ').append(LINKER64)
+        return sb.append(' ').append(command).toString()
     }
 
     /**

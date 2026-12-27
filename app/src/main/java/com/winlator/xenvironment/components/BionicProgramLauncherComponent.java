@@ -68,6 +68,7 @@ import java.util.Locale;
 import java.util.function.BooleanSupplier;
 
 import app.gamenative.BuildConfig;
+import app.gamenative.mali.MaliVenus;
 import app.gamenative.PluviaApp;
 import app.gamenative.events.AndroidEvent;
 import app.gamenative.service.SteamService;
@@ -711,9 +712,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             // Gamescope + Venus: only the guest command (Wine/game) gets the Venus env; gamescope
             // and Xwayland keep the session env with the normal gamescope ICD.
             if (gamescopeGuestEnv != null && !gamescopeGuestEnv.isEmpty()) {
-                StringBuilder guestEnv = new StringBuilder("/system/bin/env");
-                for (String entry : gamescopeGuestEnv) guestEnv.append(' ').append(entry);
-                command = guestEnv.append(' ').append(command).toString();
+                command = MaliVenus.gamescopeGuestCommand(command, gamescopeGuestEnv, BuildConfig.MODERN_ANDROID);
             }
             // -W/-H = output (Surface/mode) size, not the game size; --expose-wayland keeps gamescope's socket for KMS; XWayland (count 1) serves wine's X11.
             command = wrapWithGamescope(command);
