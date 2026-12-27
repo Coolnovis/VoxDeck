@@ -139,6 +139,16 @@ class MaliVenusTest {
     }
 
     @Test
+    fun `x11 venus writes the dxvk log to C and the gamescope env is unchanged`() {
+        val dir = File("/data/venus")
+        val x11 = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = false)
+        assertTrue(x11.contains("DXVK_LOG_LEVEL=info"))
+        assertTrue(x11.contains("DXVK_LOG_PATH=C:/"))
+        val gamescope = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = true)
+        assertFalse(gamescope.any { it.startsWith("DXVK_LOG_") })
+    }
+
+    @Test
     fun `gamescope payload variant is separate per GPU`() {
         assertEquals("20261226.1-voxdeck", app.gamenative.display.GamescopePayload.versionFor(mali = false))
         assertEquals("gamescope-gamenative-20261226.1-voxdeck.tzst", app.gamenative.display.GamescopePayload.archiveFor(mali = false))

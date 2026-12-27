@@ -142,6 +142,11 @@ class VenusComponent(private val context: Context) : EnvironmentComponent() {
             "GAMESCOPE_NO_YCBCR_SAMPLERS=1",
             // Mali has no DRM syncobjs; the nested backends use implicit sync.
             "GAMESCOPE_DISABLE_EXPLICIT_SYNC=1",
+        ) + if (gamescope) emptyList() else listOf(
+            // X11 only: write DXVK's own log next to the game in C: (Hearthstone_d3d11.log), so
+            // the next report shows the DXVK build, adapter, extensions, presenter and errors.
+            "DXVK_LOG_LEVEL=info",
+            "DXVK_LOG_PATH=C:/",
         )
 
         /**
