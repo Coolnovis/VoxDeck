@@ -1,0 +1,49 @@
+A61 — a scan-out image with tight pool rows keeps its modifier list
+
+A51 lays the scan-out image out at the pool buffer's row stride through an
+explicit LINEAR DRM modifier, so a padded gralloc stride (1024 px -> 5120 B on
+Adreno) does not shear the composited frame. It did that for every geometry,
+replacing the VkImageDrmFormatModifierListCreateInfoEXT node with the explicit
+create info. The gn-vkshim ICD's export-emu route (libadrenotools_gamescope.so)
+recognises an exportable scan-out image by that modifier list: try_create_image
+requires the list node, backs the image with a buffer from the daemon scan-out
+pool and answers vkGetMemoryFdKHR with the pool buffer's fd. Without the list
+node the create falls to the import-image path, the image is a plain driver
+image, and its dma-buf is not one the daemon owns: the daemon cannot publish
+it as a pool buffer, so the committed frame is not shown and no frame is
+published.
+
+At 1920x1080 and 1280 px the pool's stride is the tight pitch the driver would
+pick anyway (7680 B, 5120 B), so the override changes nothing about the rows
+and only takes the output image out of the pool. Apply it only when the pool
+stride differs from width * 4; a tight pool stride keeps the modifier list, and
+with it the pool-backed scan-out image the route publishes zero-copy.
+
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -2989,12 +2989,23 @@
+ 	// filter (or a look, or ReShade) forces the composite. The pitch comes from
+ 	// the shim, which owns the pool; without one (a real KMS session) the
+ 	// driver's own choice stands.
++	//
++	// gamenative A61: only a padded pool stride needs that override. When the
++	// pool's stride is the tight pitch (1920 px -> 7680 B, 1280 px -> 5120 B) the
++	// explicit layout describes the same rows the modifier list already does, but
++	// it replaces the list node, and the ICD's export-emu route
++	// (libadrenotools_gamescope.so) recognises the exportable scan-out image by
++	// its DRM_FORMAT_MODIFIER_LIST: without the list the image is created as a
++	// plain driver image, vkGetMemoryFdKHR answers with the driver's own dma-buf
++	// instead of a daemon pool buffer, and the framebuffer the daemon commits is
++	// not a buffer the presenter can publish. With the list kept the ICD backs
++	// the output image with a pool buffer and the daemon publishes it zero-copy.
+ 	if ( flags.bOutputImage && pDMA == nullptr && pExistingImageToReuseMemory == nullptr
+ 	     && tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+ 	     && gamenative_drm_scanout_pitch != nullptr )
+ 	{
+ 		uint32_t uPoolPitch = gamenative_drm_scanout_pitch( width, height );
+-		if ( uPoolPitch != 0 )
++		if ( uPoolPitch != 0 && uPoolPitch != width * 4u )
+ 		{
+ 			modifierPlaneLayouts[0] = {
+ 				.offset = 0,

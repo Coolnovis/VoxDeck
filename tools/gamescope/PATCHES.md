@@ -11,12 +11,14 @@ producer fence patches (0998, 0999). They are kept here as source for a patched 
   unchanged from the previous VoxDeck set: GameNative `20261121.1` gamescope `b3b7d732`, the old
   WSI proxy `8bcc7d8e`, the old `libgndrm_shim.so`, the old daemon `libgamenative_drm.so`, plus
   VoxDeck's rebuilt `bin/Xwayland`.
-* `gamescope-gamenative-20261223.3-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
+* `gamescope-gamenative-20261223.4-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
   (gamescope `9bae61d2` with GameNative/gamescope#44's optional dma-buf export and modifiers,
   gn-vkshim WSI proxy `libadrenotools_gamescope.so` `4186083e` with AHB import for the gamescope
-  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`8d846ab6`;
-  GameNative/gamescope `f604d2d` plus patch train 0001-0056, adding A59 = DroidDeck 0927 and
-  A60 = shm imports are not scan-out images on a gamenative-drm session) and
+  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`265a5b6d`;
+  GameNative/gamescope `f604d2d` plus patch train 0001-0057, adding A59 = DroidDeck 0927,
+  A60 = shm imports are not scan-out images on a gamenative-drm session, and A61 = a scan-out
+  image whose pool stride is the tight pitch keeps its DRM modifier list so the ICD backs it
+  with a daemon pool buffer) and
   rebuilt `bin/Xwayland` (`b3e027e7`) swapped in. It is paired with the upstream daemon `libgamenative_drm_mali.so` from GameNative
   main `49fde4326f` (4-argument `nativePointerAbsolute`, `nativeText`, `GNDRM_LOG_DAEMON`/
   `GNDRM_LOG_SHIM`); the old daemon stays as `libgamenative_drm.so` for non-Mali GPUs.
@@ -36,11 +38,32 @@ Both payloads replace `bin/Xwayland` with a rebuild that takes the payload direc
 `gamescope-gamenative-20261121.1.tzst` remains only as a download fallback when a build ships no
 standard asset. The previous Mali payloads `20261223.1-mali` (upstream gamescope `9bae61d2`
 without A59/A60), `20261223.2-mali` (A59 only; the daemon scan-out pool filled with one
-1920x1080 buffer per shm commit) and the DroidDeck-patched Mali build `20261226.2-mali` are
+1920x1080 buffer per shm commit), `20261223.3-mali` (A59 and A60; the scan-out image was still
+created with an explicit LINEAR modifier instead of the DRM modifier list, see A61) and the
+DroidDeck-patched Mali build `20261226.2-mali` are
 superseded and kept only in history; the patch notes below document those builds and the source
 patches kept in `tools/gamescope/patches`.
 
-### A60 in the current Mali payload (`20261223.3-mali`)
+### A61 in the current Mali payload (`20261223.4-mali`)
+
+`bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0057
+(0001-0056 as in `20261223.3-mali`, plus A61). A61
+(`0057-A61-tight-pool-stride-keeps-the-modifier-list.patch`) keeps the DRM modifier-list create
+for a scan-out image when the pool buffer's row stride is the tight pitch (1920 px -> 7680 B,
+1280 px -> 5120 B). A51 (`0049`) replaced the modifier list with an explicit LINEAR modifier for
+every output image to carry a padded gralloc stride. The gn-vkshim ICD's export-emu route
+(`libadrenotools_gamescope.so`) recognises an exportable scan-out image by that modifier list:
+the list node is what makes it back the image with a buffer from the daemon scan-out pool and
+answer `vkGetMemoryFdKHR` with the pool buffer's fd. With the list node gone the image was a
+plain driver image whose dma-buf the daemon does not own, so the committed framebuffer was not a
+pool buffer the presenter could publish; vc31 stayed black and never raised a published frame
+(no `ClearBootingSplash`, no `GamescopeGameContent`). A61 applies the explicit layout only when
+the pool stride differs from `width * 4`; a padded stride keeps A51's behaviour. All other
+payload files are unchanged from upstream `20261223.1` (libraries, shim, daemon, Xwayland). The
+build used the recipe below without the DroidDeck delta
+(`tools/gamescope/bionic/droiddeck-on-gamenative.patch`).
+
+### A60 in the previous Mali payload (`20261223.3-mali`)
 
 `bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0056
 (0001-0055 as in `20261223.1`, plus A59, plus A60). A60
@@ -174,6 +197,11 @@ Descriptions below are DroidDeck's, with the app name adjusted.
   `bFlippable = gamenative_drm_scanout_pitch == nullptr`, so on a gamenative-drm session the
   import is a plain device-local image instead of an exportable DRM-modifier image backed by a
   daemon scan-out pool buffer. See "A60 in the current Mali payload".
+- `0057-A61-tight-pool-stride-keeps-the-modifier-list.patch` (source copy in
+  `tools/gamescope/patches`, VoxDeck): in `CVulkanTexture::BInit`'s scan-out image block, the
+  explicit LINEAR layout override is applied only when the pool's row stride differs from
+  `width * 4`, so a tight pool stride keeps the DRM modifier list and the gn-vkshim ICD backs the
+  output image with a daemon pool buffer. See "A61 in the current Mali payload".
 
 - `0117-wsi-cache-present-bypass-check.patch`: `QueuePresentKHR` in the WSI layer calls
   `canBypassXWayland` for every swapchain on every present, making several synchronous X requests.
