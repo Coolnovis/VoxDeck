@@ -11,15 +11,17 @@ producer fence patches (0998, 0999). They are kept here as source for a patched 
   unchanged from the previous VoxDeck set: GameNative `20261121.1` gamescope `b3b7d732`, the old
   WSI proxy `8bcc7d8e`, the old `libgndrm_shim.so`, the old daemon `libgamenative_drm.so`, plus
   VoxDeck's rebuilt `bin/Xwayland`.
-* `gamescope-gamenative-20261227.1-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
+* `gamescope-gamenative-20261227.2-mali.tzst` is the Mali payload: upstream GameNative `20261223.1`
   (gamescope `9bae61d2` with GameNative/gamescope#44's optional dma-buf export and modifiers,
   gn-vkshim WSI proxy `libadrenotools_gamescope.so` `4186083e` with AHB import for the gamescope
-  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`92763b69`;
-  GameNative/gamescope `f604d2d` plus patch train 0001-0058, adding A59 = DroidDeck 0927,
+  process, `libgndrm_shim.so` `5f6d557a`) with VoxDeck's rebuilt `bin/gamescope` (`e49d87f2`;
+  GameNative/gamescope `f604d2d` plus patch train 0001-0059, adding A59 = DroidDeck 0927,
   A60 = shm imports are not scan-out images on a gamenative-drm session, A61 = a scan-out
   image whose pool stride is the tight pitch keeps its DRM modifier list so the ICD backs it
-  with a daemon pool buffer, and A62 = present-path diagnostics and the pool-safe scan-out
-  storage shadow on a gamenative-drm session) and
+  with a daemon pool buffer, A62 = present-path diagnostics and the pool-safe scan-out
+  storage shadow on a gamenative-drm session, and A63 = a shm Wayland commit is signaled ready
+  on a gamenative-drm session instead of polling a memory fence, with a waiter-failure fallback
+  and commit/focus diagnostics) and
   rebuilt `bin/Xwayland` (`b3e027e7`) swapped in. It is paired with the upstream daemon `libgamenative_drm_mali.so` from GameNative
   main `49fde4326f` (4-argument `nativePointerAbsolute`, `nativeText`, `GNDRM_LOG_DAEMON`/
   `GNDRM_LOG_SHIM`); the old daemon stays as `libgamenative_drm.so` for non-Mali GPUs.
@@ -40,13 +42,33 @@ Both payloads replace `bin/Xwayland` with a rebuild that takes the payload direc
 standard asset. The previous Mali payloads `20261223.1-mali` (upstream gamescope `9bae61d2`
 without A59/A60), `20261223.2-mali` (A59 only; the daemon scan-out pool filled with one
 1920x1080 buffer per shm commit), `20261223.3-mali` (A59 and A60; the scan-out image was still
-created with an explicit LINEAR modifier instead of the DRM modifier list, see A61), and
-`20261223.4-mali` (A59-A61; the present path never published a composed frame, see A62), and the
-DroidDeck-patched Mali build `20261226.2-mali` are
+created with an explicit LINEAR modifier instead of the DRM modifier list, see A61),
+`20261223.4-mali` (A59-A61; the present path never published a composed frame, see A62), and
+`20261227.1-mali` (A59-A62; the first Wayland commit never became done, so no window got
+focus, see A63), and the DroidDeck-patched Mali build `20261226.2-mali` are
 superseded and kept only in history; the patch notes below document those builds and the source
 patches kept in `tools/gamescope/patches`.
 
-### A62 in the current Mali payload (`20261227.1-mali`)
+### A63 in the current Mali payload (`20261227.2-mali`)
+
+`bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0059
+(0001-0058 as in `20261227.1-mali`, plus A63). The vc33 log accepted one Wayland commit for the
+game window (`drm=0x34325258`, Xwayland's shm buffer), then reported `waitable: Failed to add
+waitable: Bad file descriptor`, and every paint skipped with `layers=0 focus=0x0 valid=0`. The
+Xwayland shm import is a plain device-local image (A60) and the Adreno ICD has no dma-buf export
+(A56), so `vulkanTex->memoryFence()` returned -1; `AddWaitable(-1)` failed with EBADF, the commit
+never became done, `window_has_commits()` stayed false, no window got focus and nothing was
+composited. A63 (`0059-A63-shm-commit-ready-and-waitable-fallback.patch`) changes only a
+gamenative-drm session (`GAMENATIVE_DRM_SOCKET` set): a non-dmabuf commit with no explicit-sync
+event fd is marked ready and signaled at once (the shm pixels were already uploaded and waited at
+import), a commit whose fence the waiter refuses is still signaled, and a done commit for a
+window that is not yet focused requests a focus reroll. It adds rate-limited `gamenative A63:`
+lines on stderr for the shm commit signal, the waiter fallback, commit done, and the focus
+reroll result. All other payload files are unchanged from upstream `20261223.1` (libraries, shim,
+daemon, Xwayland). The payload is `gamescope-gamenative-20261227.2-mali.tzst` (built 2026-12-27;
+`bin/gamescope` sha256 `e49d87f2`), repacked with `--mtime=@1798329600` (2026-12-27 00:00 UTC).
+
+### A62 in the previous Mali payload (`20261227.1-mali`)
 
 `bin/gamescope` is rebuilt from GameNative/gamescope `f604d2d` with the patch train 0001-0058
 (0001-0057 as in `20261223.4-mali`, plus A62).
@@ -202,7 +224,10 @@ Source: `https://github.com/GameNative/gamescope`, branch `gamenative`, commit `
   `gamescope-gamenative-20261223.1-mali.tzst`). For `20261227.1-mali` (A62), the
   `20261223.4-mali` payload tree was extracted, `bin/gamescope` (patch train 0001-0058) replaced,
   and the tree repacked with the same recipe as
-  `gamescope-gamenative-20261227.1-mali.tzst` (`--mtime=@1798329600`).
+  `gamescope-gamenative-20261227.1-mali.tzst` (`--mtime=@1798329600`). For `20261227.2-mali`
+  (A63), the `20261227.1-mali` payload tree was extracted, `bin/gamescope` (patch train
+  0001-0059) replaced, and the tree repacked with the same recipe as
+  `gamescope-gamenative-20261227.2-mali.tzst` (`--mtime=@1798329600`).
 
 ### Patch status in the superseded DroidDeck-patched build
 
@@ -246,7 +271,13 @@ Descriptions below are DroidDeck's, with the app name adjusted.
   a gamenative-drm session (`paint_all`, Wayland commit intake, liftoff prepare, `Present`,
   `Commit`, output-image creation, `vulkan_composite`), and the scan-out image takes the
   storage-shadow path on such a session when a copy-capable format and a shadow format exist, so
-  the pool-backed scan-out image only needs TRANSFER_DST. See "A62 in the current Mali payload".
+  the pool-backed scan-out image only needs TRANSFER_DST. See "A62 in the previous Mali payload".
+- `0059-A63-shm-commit-ready-and-waitable-fallback.patch` (source copy in
+  `tools/gamescope/patches`, VoxDeck): on a gamenative-drm session, signal a shm Wayland commit
+  ready at intake instead of waiting on `memoryFence()` (which has no fd on this route), signal
+  a commit whose `AddWaitable` fails, request a focus reroll when a done commit's window is not
+  focused, and log the commit/focus chain as `gamenative A63:` lines. See "A63 in the current
+  Mali payload".
 
 - `0117-wsi-cache-present-bypass-check.patch`: `QueuePresentKHR` in the WSI layer calls
   `canBypassXWayland` for every swapchain on every present, making several synchronous X requests.

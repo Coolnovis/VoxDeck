@@ -21,7 +21,9 @@ import java.io.File
  *    buffer per commit; A61: a scan-out image whose pool stride is the tight pitch keeps its
  *    DRM modifier list, so the gn-vkshim ICD backs it with a daemon pool buffer; A62:
  *    present-path diagnostics and the pool-safe scan-out storage shadow on a gamenative-drm
- *    session) and
+ *    session, A63: a shm Wayland commit is signaled ready on a gamenative-drm session instead
+ *    of polling a memory fence, with a waiter-failure fallback and commit/focus diagnostics)
+ *    and
  *    `bin/Xwayland` swapped in. It carries the Android 17 Mali fixes (optional dma-buf
  *    export and modifiers in gamescope, AHB import for gamescope in the WSI proxy) and must run
  *    with the matching upstream daemon (`libgamenative_drm_mali.so`) and `libgndrm_shim.so`; see
@@ -37,7 +39,7 @@ import java.io.File
 object GamescopePayload {
     const val VERSION = "20261226.1-voxdeck"
     const val ARCHIVE = "gamescope-gamenative-$VERSION.tzst"
-    const val MALI_VERSION = "20261227.1-mali"
+    const val MALI_VERSION = "20261227.2-mali"
     const val MALI_ARCHIVE = "gamescope-gamenative-$MALI_VERSION.tzst"
     /** GameNative's published payload; the download fallback when [ARCHIVE] is not shipped. */
     const val PUBLISHED_VERSION = "20261121.1"

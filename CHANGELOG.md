@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Mali gamescope payload `20261227.2-mali` (gamescope A63) for the vc33 black picture on Gamescope + Mali Venus: a shm Wayland commit on a gamenative-drm session is signaled ready instead of waiting on a memory fence that has no fd (the vc33 EBADF waitable error), the commit done path requests a focus reroll when its window is not focused, and `gamenative A63:` lines on stderr log the commit/focus chain for the next `wine_debug.log`.
 - Mali gamescope payload `20261227.1-mali` (gamescope A62) for the black picture on Gamescope + Mali Venus: the pool-backed scan-out image now takes the storage-shadow path on a gamenative-drm session (only TRANSFER_DST, not STORAGE), and rate-limited `gamenative A62:` lines on stderr log every present/composite/commit decision for the next `wine_debug.log`.
 - Mali Venus switch: the unset state (Auto) now survives a save. The `maliVenus` container extra is written only for an explicit On or Off, so an Auto container stays Auto and a G2-Ultra still keeps Venus off. Explicit On and explicit Off behave as before.
 - The Mali Venus switch in the Graphics tab is now a three-way choice: Auto, On, Off. Auto is the default.
