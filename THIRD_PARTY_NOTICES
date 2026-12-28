@@ -517,18 +517,25 @@ POSSIBILITY OF SUCH DAMAGE.
 
 **Component:** `Xwayland`
 **Location:** `app/src/main/assets/gamescope-gamenative-*.tzst` (`bin/Xwayland`)
-**Source:** https://gitlab.freedesktop.org/xorg/xserver
+**Source:** https://gitlab.freedesktop.org/xorg/xserver, via the GameNative Android fork
+https://github.com/GameNative/xserver (branch `gamenative-xwayland-24.1.15`, commit
+`982632c4ed47c551dcb9566116cb1c9114d9ab7e`), with VoxDeck's payload-path patch in
+`tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch`
 **License:** MIT
 
-The gamescope payload carries an XWayland built for Android from the X.Org server, which
-provides the X server wine's `winex11.drv` connects to in gamescope mode. The X.Org
-server is distributed under the X.Org Foundation's standard MIT licence, reproduced below;
-the per-file copyright holders and the other MIT/X11-style notices that apply to parts of
-the server are listed in `COPYING` in that source tree.
+The gamescope payload carries an XWayland built for Android from GameNative's fork of the X.Org
+server, which provides the X server wine's `winex11.drv` connects to in gamescope mode. The
+GameNative fork adds the Android build tree and Android support in-tree; VoxDeck's patch makes
+the payload directory come from `WLR_XWAYLAND`/`VOXDECK_GAMESCOPE_DIR`, and is under the same
+licence. The X.Org server, the fork and the patch are distributed under the X.Org Foundation's
+standard MIT licence, reproduced below; the per-file copyright holders and the other
+MIT/X11-style notices that apply to parts of the server are listed in `COPYING` in that source
+tree.
 
 ### License Text: MIT (X.Org)
 
-Copyright (c) The X.Org Foundation and the contributors listed in the xserver `COPYING` file
+Copyright (c) The X.Org Foundation and the contributors listed in the xserver `COPYING` file;
+Android build additions copyright (c) the GameNative contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the "Software"),

@@ -77,8 +77,10 @@ at commit `f604d2dd7237775de5193321f9806aa455bdcf3f` with all recursive submodul
 pinned commits (listed in the hash list), the patch train `0001`-`0059` in filename order
 (`tools/gamescope/patches`), and wlroots patches W1-W4 (`tools/gamescope/patches/wlroots`).
 `bin/Xwayland` is VoxDeck's rebuild from GameNative/xserver branch `gamenative-xwayland-24.1.15`
-(commit `982632c4ed47c551dcb9566116cb1c9114d9ab7e`) plus the changes listed under "Xwayland
-payload path" below; its sha256 is pinned, see the limitation below.
+(commit `982632c4ed47c551dcb9566116cb1c9114d9ab7e`) with xserver patch X1
+(`tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch`); its sha256 is
+`b3e027e7763eefce3b1608a6127e1483e31088384a97752c4a44462c337e9943`. The script rebuilds both
+binaries from source.
 Meson fetches two additional wrap sources during setup: `subprojects/stb` from
 `https://github.com/nothings/stb.git` commit `5736b15f7ea0ffb08dd38af21067c314d6a3aae9` (upstream
 `subprojects/stb.wrap`; the script verifies the checkout) and libdisplay-info's optional
@@ -122,6 +124,32 @@ not an upstream commit. The script recreates that exact commit (same tree, autho
 `tmp <tmp@example.com>` and date 2026-12-27T18:53:32+00:00; it checks the resulting hash),
 then applies 0059 and verifies that `GamescopeVersion.h` contains `205b52e+`.
 
+**Xwayland rebuild.** `rebuild-payload.sh` also builds `bin/Xwayland` from
+`https://github.com/GameNative/xserver.git` branch `gamenative-xwayland-24.1.15` at commit
+`982632c4ed47c551dcb9566116cb1c9114d9ab7e` with xserver patch X1
+(`tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch`), the same NDK r27d and
+pinned Termux prefix as gamescope, and a second host `wayland-scanner` 1.24.0 built from
+`wayland-1.24.0.tar.xz` (sha256
+`82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536`; `wayland-1.26.0` is for
+gamescope). The script regenerates `android/cross/aarch64-linux-android.txt` from the pinned
+tree's `.in` template, prepares the `android/deps/prefix` overlay (xtrans 1.6.0 from the pinned
+tarball with the tree's `android/patches-xtrans/0001-tmpdir-unix-dir.patch`, plus the tree's
+vendored `android/deps/gbm.h`), and runs Meson with the commit's `android/build-xwayland.sh`
+options and `GN_XWAYLAND_PREFIX=/data/user/0/app.gamenative/files/gamescope`:
+`-Dprefix=<prefix> -Dxvfb=false -Dglamor=true -Dglx=true -Ddri3=true -Ddrm=true -Dlisten_tcp=false
+-Dlibdecor=false -Dmitshm=true -Dxdmcp=false -Dxdm-auth-1=false -Dsecure-rpc=false -Dlibunwind=false
+-Dxinerama=false -Dxv=false -Dxres=true -Dxace=false -Dxcsecurity=false -Dxf86bigfont=false
+-Dscreensaver=false -Dipv6=true -Dsha1=libcrypto -Dxkb_dir=<prefix>/share/X11/xkb
+-Dxkb_bin_dir=<prefix>/bin -Dxkb_output_dir=<prefix>/tmp/xkb
+-Ddefault_font_path=<prefix>/share/fonts`. As with gamescope, it removes the empty
+` -Wl,-rpath, ` argument from `build-android/build.ninja`. It also rewrites `DRI_DRIVER_PATH` in
+`build-android/include/dix-config.h` to
+`/tmp/termuxfs/aarch64/data/data/com.termux/files/usr/lib/dri`, the path embedded in the shipped
+binary (the pinned Termux prefix is relocated per run, and this string is compiled into the
+binary); then it runs `ninja -C build-android`. The result is byte-for-byte the shipped
+`bin/Xwayland` (sha256 `b3e027e7763eefce3b1608a6127e1483e31088384a97752c4a44462c337e9943`,
+2,416,504 bytes); no prebuilt payload binary is reused.
+
 **Repack.** The stage is the extracted upstream payload with `bin/gamescope` and `bin/Xwayland`
 replaced, then `tar --sort=name --mtime=@1798329600 --owner=0 --group=0 --numeric-owner -C <stage>
 -cf - bin lib share tmp | zstd -19 -q` (GNU tar 1.35, zstd 1.5.5). `--mtime=@1798329600` is
@@ -135,16 +163,17 @@ bash tools/gamescope/rebuild-payload.sh
 ```
 
 The script checks its host tools, downloads or reuses the pinned archives (cache default
-`~/.cache/voxdeck-gamescope`; `--cache DIR` to change), verifies every sha256, builds gamescope,
-assembles the payload from the upstream base plus the pinned `bin/Xwayland`, verifies all 893 file
-hashes and 15 symlinks, repacks, and compares the archive hash. The built payload is written to
+`~/.cache/voxdeck-gamescope`; `--cache DIR` to change), verifies every sha256, builds gamescope and
+Xwayland, assembles the payload from the upstream base plus both built binaries, verifies all 893
+file hashes and 15 symlinks, repacks, and compares the archive hash. The built payload is written to
 the work directory (`.../out/gamescope-gamenative-20261227.2-mali.tzst`; `--output FILE` selects
 another path; the tracked asset is not overwritten unless `--output` names it). Use `--work DIR`
 for a chosen fresh build directory, `--jobs N` for parallelism, and `--allow-diff` to exit 0 on a
 reported hash difference. A matching run prints `MATCH` and exits 0. If the hash differs, the
 script prints every differing file hash and tree metadata difference, byte offsets and differing
-strings/compiler comment for `bin/gamescope`, and whether the container only (tar/zstd version)
-differs, writes the built payload anyway, and exits 1 unless `--allow-diff` is given.
+strings/compiler comment for `bin/gamescope` and `bin/Xwayland`, and whether the container only
+(tar/zstd version) differs, writes the built payload anyway, and exits 1 unless `--allow-diff` is
+given.
 
 **How to verify.** To check the checked-in archive, its contents and the patch train without a
 build or network:
@@ -153,22 +182,18 @@ build or network:
 bash tools/gamescope/rebuild-payload.sh --verify-only
 ```
 
-It checks the archive and 42 patch files (38 in `0001`-`0059` plus 4 wlroots patches) against the
-repo paths in `tools/gamescope/payload-20261227.2-mali.sha256`, extracts the payload and checks
-all 893 regular-file hashes, 15 symlink targets, and that no extra regular files are present. The
-hash list also records the upstream commit/submodule pins, the Meson wrap pins (`stb` and the
-optional `v4l-utils`), the temporary build commit and embedded version tag, the xserver branch
-commit, the base payload URL/sha256, the repack mtime, and every toolchain/source archive URL and
-sha256.
+It checks the archive and 43 patch files (38 in `0001`-`0059`, 4 wlroots patches and xserver patch
+X1) against the repo paths in `tools/gamescope/payload-20261227.2-mali.sha256`, extracts the payload
+and checks all 893 regular-file hashes, 15 symlink targets, and that no extra regular files are
+present. The hash list also records the upstream commit/submodule pins, the Meson wrap pins (`stb`
+and the optional `v4l-utils`), the temporary build commit and embedded version tag, the xserver
+commit and patch, the embedded Xwayland `DRI_DRIVER_PATH`, the base payload URL/sha256, the repack
+mtime, and every toolchain/source archive URL and sha256 (including wayland 1.24.0 for the
+Xwayland host scanner).
 
-**Limitation: Xwayland is a pinned binary input.** The VoxDeck xserver changes described in
-"Xwayland payload path" are not in this repository and no xserver patch/build recipe is stored
-here, so `rebuild-payload.sh` does not rebuild `bin/Xwayland`. It verifies the pinned sha256
-`b3e027e7...` and copies `bin/Xwayland` from the shipped payload (`app/src/main/assets/...`)
-after checking the payload archive hash. Everything else in the payload is either rebuilt from
-the pinned gamescope source (`bin/gamescope`) or copied from the verified upstream base payload.
-Adding the xserver delta and its build to this repo would make that one file reproducible from
-source as well.
+**No pinned binary inputs.** Both `bin/gamescope` and `bin/Xwayland` are rebuilt from source by
+`rebuild-payload.sh`; every other payload file comes from the verified upstream `20261223.1` base
+payload. The previous limitation (Xwayland reused as a pinned binary) is closed.
 
 ### A63 in the current Mali payload (`20261227.2-mali`)
 
@@ -284,7 +309,10 @@ wlroots reports `Xwayland startup failed, not setting up xwm` and gamescope
 `Failed to initialize wlserver`.
 
 The payload `bin/Xwayland` is rebuilt from GameNative/xserver branch `gamenative-xwayland-24.1.15`
-(project version 24.1.15) with these changes on top of its Android tree:
+(project version 24.1.15) at commit `982632c4ed47c551dcb9566116cb1c9114d9ab7e` with these changes
+on top of its Android tree. The changes are stored as xserver patch X1,
+`tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch`, which applies with
+`git apply` to that commit:
 
 * new `os/gn_runtime.h`: `gn_runtime_prefix()` reads `VOXDECK_GAMESCOPE_DIR`, else
   `WLR_XWAYLAND` with `/bin/Xwayland` removed, else the compile-time GameNative prefix;
@@ -294,18 +322,35 @@ The payload `bin/Xwayland` is rebuilt from GameNative/xserver branch `gamenative
 * `os/utils.c`: the server lock directory uses `<prefix>/tmp`;
 * `os/osinit.c`: the adm file uses `<prefix>/adm`.
 
-Build environment: NDK 27.3.13750724; Termux aarch64 prefix from `termuxfs-aarch64.tar` plus
-`android/ci/termux-prefix.sh` (needs host `m4`); host `wayland-scanner` 1.24 for that Xwayland build (its pkg-config file
-visible to the build and `hw/xwayland/meson.build`'s scanner lookup pointed at it; the gamescope
-rebuild uses 1.26.0);
-`android/build-xwayland.sh` environment with `GN_XWAYLAND_DEPS_PREFIX` pointing at the Termux
-prefix; after `meson setup`, remove the empty `-Wl,-rpath, ` from `build-android/build.ninja` and
-run `ninja -C build-android`. The result keeps the stock `NEEDED` list and 16 KB page alignment.
-Payloads: the stock payload tree (GameNative `20261121.1`) and the Mali payload tree (GameNative
-`20261223.1`) extracted, `bin/Xwayland` replaced, repacked deterministically
-(`tar --sort=name --mtime=@<epoch> --owner=0 --group=0 --numeric-owner -C stage -cf - bin lib share
-tmp | zstd -19`) as `gamescope-gamenative-20261226.1-voxdeck.tzst` and
-`gamescope-gamenative-20261223.1-mali.tzst` (built 2026-12-23; `bin/Xwayland` sha256 `b3e027e7`).
+`rebuild-payload.sh` builds Xwayland with the same NDK 27.3.13750724 and pinned Termux aarch64
+prefix as gamescope (`termuxfs-aarch64.tar` plus `android/ci/termux-prefix.sh`, which needs host
+`m4`). Xwayland needs host `wayland-scanner` 1.24.0 (gamescope uses 1.26.0); the script builds it
+from the pinned `wayland-1.24.0.tar.xz` and puts its `wayland-scanner.pc` on the host pkg-config
+path for Meson. It regenerates `android/cross/aarch64-linux-android.txt` from the committed `.in`
+template, then prepares `android/deps/prefix` from the pinned xtrans 1.6.0 tarball with the tree's
+`android/patches-xtrans/0001-tmpdir-unix-dir.patch` and copies the tree's vendored
+`android/deps/gbm.h`. Meson setup uses the commit's `android/build-xwayland.sh` options with
+`GN_XWAYLAND_PREFIX=/data/user/0/app.gamenative/files/gamescope`: `-Dprefix=<prefix> -Dxvfb=false
+-Dglamor=true -Dglx=true -Ddri3=true -Ddrm=true -Dlisten_tcp=false -Dlibdecor=false -Dmitshm=true
+-Dxdmcp=false -Dxdm-auth-1=false -Dsecure-rpc=false -Dlibunwind=false -Dxinerama=false -Dxv=false
+-Dxres=true -Dxace=false -Dxcsecurity=false -Dxf86bigfont=false -Dscreensaver=false -Dipv6=true
+-Dsha1=libcrypto -Dxkb_dir=<prefix>/share/X11/xkb -Dxkb_bin_dir=<prefix>/bin
+-Dxkb_output_dir=<prefix>/tmp/xkb -Ddefault_font_path=<prefix>/share/fonts`. As with gamescope,
+the script removes the empty ` -Wl,-rpath, ` argument from `build-android/build.ninja`. It also
+rewrites `DRI_DRIVER_PATH` in `build-android/include/dix-config.h` to
+`/tmp/termuxfs/aarch64/data/data/com.termux/files/usr/lib/dri`, the path embedded in the shipped
+binary (the Termux prefix moves in each build directory, and this string is compiled into the
+binary); then it runs `ninja -C build-android`. The patch keeps the line positions of the
+`BUG_RETURN*` macros in `xkb/xkbInit.c` and `os/utils.c`, because those `__LINE__` values are
+compiled into error paths in the binary. The result is byte-for-byte the shipped `bin/Xwayland`
+(sha256 `b3e027e7763eefce3b1608a6127e1483e31088384a97752c4a44462c337e9943`, 2,416,504 bytes); it
+keeps the stock `NEEDED` list and 16 KB page alignment.
+Payloads: the earlier `gamescope-gamenative-20261226.1-voxdeck.tzst` and
+`gamescope-gamenative-20261223.1-mali.tzst` were produced by replacing `bin/Xwayland` in the
+extracted stock payload trees (GameNative `20261121.1` and `20261223.1`) and repacking
+deterministically (`tar --sort=name --mtime=@<epoch> --owner=0 --group=0 --numeric-owner -C stage
+-cf - bin lib share tmp | zstd -19`); the current `20261227.2-mali` payload rebuilds the same
+Xwayland from source in `rebuild-payload.sh`.
 
 ### Bionic build recipe (`bin/gamescope`)
 

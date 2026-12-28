@@ -120,7 +120,7 @@ with `tools/gamescope/PATCHES.md`. VoxDeck ships two bionic gamescope payloads i
   pool-safe scan-out storage shadow, so the pool-backed scan-out image only needs TRANSFER_DST,
   and A63: a shm Wayland commit is signaled ready on a gamenative-drm session instead of waiting
   on a memory fence that has no fd, with a waiter-failure fallback and commit/focus diagnostics)
-  and `bin/Xwayland` swapped in. It must stay with the matching upstream daemon
+  and its rebuilt `bin/Xwayland` (`b3e027e7`) swapped in. It must stay with the matching upstream daemon
   `libgamenative_drm_mali.so` (GameNative main `49fde4326f`); the old daemon stays as
   `libgamenative_drm.so` for non-Mali. The superseded `20261223.4-mali`, `20261223.3-mali` and
   DroidDeck-patched `20261226.2-mali` builds are
@@ -128,7 +128,9 @@ with `tools/gamescope/PATCHES.md`. VoxDeck ships two bionic gamescope payloads i
 
 The source pins, hash list and rebuild/verify script for the Mali payload are
 `tools/gamescope/rebuild-payload.sh` and `tools/gamescope/payload-20261227.2-mali.sha256`; see
-`PATCHES.md`, "Reproducible build and verification".
+`PATCHES.md`, "Reproducible build and verification". The script rebuilds both `bin/gamescope` and
+`bin/Xwayland` from source; the Xwayland change is xserver patch X1 in
+`tools/gamescope/patches/xserver`.
 
 `GamescopePayload.ensure(context, mali = ...)` stages the payload per GPU and the Mali status line
 adds "Mali gamescope payload active." on every Mali gamescope session. On X11 with Venus the Venus
@@ -166,7 +168,8 @@ failures are caught, so an unexpected Mali driver does not crash.
 Build and JVM unit tests only: this workspace has no Mali phone. The ICD, layer, server libraries
 and the gamescope payloads were built and inspected (`readelf`: bionic, arm64, 16 KB-aligned LOAD
 segments, expected `NEEDED`/exports; the Mali payload carries upstream gamescope `9bae61d2` and
-VoxDeck's rebuilt `bin/Xwayland`), not run on a device. The host Vulkan probe was built and its
+VoxDeck's rebuilt `bin/Xwayland`, and both binaries in the Mali payload rebuild byte-for-byte with
+`rebuild-payload.sh`), not run on a device. The host Vulkan probe was built and its
 parser/status logic unit-tested, not run on a phone driver. The phone test must show DXVK accepts
 the GPU (layer reports the missing features), the vtest server starts on `vtest.sock`, Gamescope
 works on Mali with Venus off and Venus on, and X11 works with Venus on; the log should show the

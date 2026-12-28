@@ -5,7 +5,7 @@
 # Repo paths are relative to the VoxDeck checkout.
 # Verify the archive, inner files, and patch files without rebuilding:
 #   bash tools/gamescope/rebuild-payload.sh --verify-only
-# Rebuild bin/gamescope from source, assemble the payload, and compare:
+# Rebuild bin/gamescope and bin/Xwayland from source, assemble the payload, and compare:
 #   bash tools/gamescope/rebuild-payload.sh
 #
 # Repack command (mtime=@1798329600 = 2026-12-27 00:00:00 UTC, zstd 1.5.5):
@@ -956,6 +956,9 @@ ce7675a9ae6c328efc90ee4f46937f9969027a333d870c81c4c3d4a69da50aae  tools/gamescop
 79d639bb5a5ab0c3467a185193527596061c486b96b8e38a620dc7325828c9fe  tools/gamescope/patches/wlroots/0003-W3-linux-dmabuf-no-drm-fd-gate.patch
 fa6e033a6bc3a4b9314598403ec6f62a634f18c0ea94c1ed7543893221205105  tools/gamescope/patches/wlroots/0004-W4-xwayland-through-linker.patch
 
+# == xserver patch X1: tools/gamescope/patches/xserver/ ==
+f3b323a315624c615c446add48458cccf34999862be7c1a8b7fce45bc83da284  tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch
+
 # == symlinks in the payload (not hashed; link targets) ==
 # symlink lib/dri/kms_swrast_dri.so -> libdril_dri.so
 # symlink lib/dri/swrast_dri.so -> libdril_dri.so
@@ -1001,9 +1004,8 @@ fa6e033a6bc3a4b9314598403ec6f62a634f18c0ea94c1ed7543893221205105  tools/gamescop
 # submodule third_party/glm 0af55ccecd98d4e5a8d1fad7de25ba429d60e863 (0.9.5.3-2861-g0af55cce)
 # submodule thirdparty/SPIRV-Headers d790ced752b5bfc06b6988baadef6eb2d16bdf96 (1.5.4.raytracing.fixed-316-gd790ced)
 # xserver  https://github.com/GameNative/xserver.git  branch gamenative-xwayland-24.1.15  commit 982632c4ed47c551dcb9566116cb1c9114d9ab7e
-#   (VoxDeck's bin/Xwayland is built from this branch plus the changes in PATCHES.md;
-#    the xserver delta is not in this repo, so rebuild-payload.sh reuses the pinned binary
-#    b3e027e7763eefce3b1608a6127e1483e31088384a97752c4a44462c337e9943 from the shipped payload)
+#   (VoxDeck's bin/Xwayland is built from this commit plus tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch;
+#    rebuild-payload.sh applies the patch, builds it with host wayland-scanner 1.24.0, and checks the result against this list)
 # base payload  https://downloads.gamenative.app/gamescope-gamenative-20261223.1.tzst  sha256 9095c2449b454353d8f87d65e156839d884088b3ff287aa9bb7d6481b06f54f4
 # base payload mirror  https://pub-9fcd5294bd0d4b85a9d73615bf98f3b5.r2.dev/gamescope-gamenative-20261223.1.tzst
 # payload mtime  1798329600  (2026-12-27 00:00:00 UTC)
@@ -1011,7 +1013,8 @@ fa6e033a6bc3a4b9314598403ec6f62a634f18c0ea94c1ed7543893221205105  tools/gamescop
 # == toolchain and source archive pins ==
 # ndk: https://dl.google.com/android/repository/android-ndk-r27d-linux.zip sha256 601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9  (NDK 27.3.13750724)
 # termuxfs: https://github.com/GameNative/termux-on-gha/releases/download/build-20260218/termuxfs-aarch64.tar sha256 b088df560c9395d7c2cc797d208d8a727d1f06fc70e5ea34eef6118ef64a7e42
-# wayland: https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz sha256 64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3  (host wayland-scanner 1.26.0)
+# wayland 1.26.0: https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz sha256 64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3  (host wayland-scanner 1.26.0 for gamescope)
+# wayland 1.24.0: https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.24.0/downloads/wayland-1.24.0.tar.xz sha256 82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536  (host wayland-scanner 1.24.0 for Xwayland)
 # meson: https://files.pythonhosted.org/packages/03/61/c3c6dffe016ccdbb39811912124207cbc184720c37db79fc16536c738038/meson-1.13.1-py3-none-any.whl sha256 a00d772ab99f1388b360f9641563927261b27856f61d0f34e3efee791967acf7  (meson 1.13.1)
 # ninja: https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip sha256 5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6  (ninja 1.13.2)
 # libexpat1-dev.deb: http://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1-dev_2.6.1-2build1_amd64.deb sha256 2a0596d085e0e49688de2279430a27b719ef50ed01e74f896e84d110463197ad  (Ubuntu 24.04 amd64 host package)
@@ -1037,3 +1040,6 @@ fa6e033a6bc3a4b9314598403ec6f62a634f18c0ea94c1ed7543893221205105  tools/gamescop
 #   NDK path     /workspace/homes/3630e8b769e487be2966880f/tools/sdk/ndk/27.3.13750724
 #   termux prefix /workspace/homes/3630e8b769e487be2966880f/termuxfs/aarch64/data/data/com.termux/files/usr
 #   hwdata pnp.ids fallback string /workspace/homes/3630e8b769e487be2966880f/termuxfs/aarch64/data/data/com.termux/files/usr/share/hwdata/pnp.ids
+#
+# Original build-host path embedded in the shipped bin/Xwayland string (pinned for exact rebuild):
+#   DRI_DRIVER_PATH /tmp/termuxfs/aarch64/data/data/com.termux/files/usr/lib/dri

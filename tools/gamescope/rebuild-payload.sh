@@ -6,21 +6,24 @@
 #   1. verifies the payload archive and every patch file against
 #      tools/gamescope/payload-20261227.2-mali.sha256;
 #   2. downloads/verifies the pinned sources and toolchain (Android NDK r27d,
-#      Termux prefix tree, host wayland-scanner 1.26.0, glslangValidator 14.0.0,
-#      meson 1.13.1, ninja 1.13.2, ...);
+#      Termux prefix tree, host wayland-scanner 1.26.0 for gamescope and 1.24.0
+#      for Xwayland, glslangValidator 14.0.0, meson 1.13.1, ninja 1.13.2, ...);
 #   3. clones GameNative/gamescope at f604d2dd7237775de5193321f9806aa455bdcf3f
 #      with the pinned submodules;
 #   4. applies patches 0001-0058, recreates the pinned temporary build commit
 #      205b52e (shipped version tag 205b52e+), applies 0059 and wlroots W1-W4;
 #   5. builds bin/gamescope for aarch64-linux-android API 28 with the pinned
 #      options;
-#   6. extracts upstream GameNative payload 20261223.1, puts the built
-#      bin/gamescope and VoxDeck's pinned bin/Xwayland in place, repacks with
-#      --mtime=@1798329600, and compares every hash with the shipped payload.
+#   6. clones GameNative/xserver at 982632c4ed47c551dcb9566116cb1c9114d9ab7e
+#      (see XW_COMMIT below), applies xserver patch X1, and builds
+#      bin/Xwayland for aarch64-linux-android API 28 with host
+#      wayland-scanner 1.24.0 and the pinned options;
+#   7. extracts upstream GameNative payload 20261223.1, puts the built
+#      bin/gamescope and bin/Xwayland in place, repacks with --mtime=@1798329600,
+#      and compares every hash with the shipped payload.
 #
-# bin/Xwayland is a pinned binary input: its VoxDeck xserver changes are not in
-# this repository (see tools/gamescope/PATCHES.md). The script verifies its
-# sha256 and copies it from the shipped payload.
+# Both payload binaries are rebuilt from source; no prebuilt payload binary is
+# reused.
 #
 # Usage: tools/gamescope/rebuild-payload.sh [options]
 #   --verify-only       Verify hashes (archive, inner files, patches) and exit
@@ -52,6 +55,10 @@ GS_COMMIT="f604d2dd7237775de5193321f9806aa455bdcf3f"
 # 0059, so a clean checkout embeds the same version tag.
 GS_BUILD_COMMIT="205b52e8046670804911821e4029e396e9c24bed"
 STB_PIN="5736b15f7ea0ffb08dd38af21067c314d6a3aae9"
+XW_REPO_URL="https://github.com/GameNative/xserver.git"
+XW_COMMIT="982632c4ed47c551dcb9566116cb1c9114d9ab7e"
+XW_RUNTIME_PREFIX="/data/user/0/app.gamenative/files/gamescope"
+PINNED_XW_DRI_PATH="/tmp/termuxfs/aarch64/data/data/com.termux/files/usr/lib/dri"
 BASE_PAYLOAD_NAME="gamescope-gamenative-20261223.1.tzst"
 BASE_PAYLOAD_URL="https://downloads.gamenative.app/gamescope-gamenative-20261223.1.tzst"
 BASE_PAYLOAD_MIRROR="https://pub-9fcd5294bd0d4b85a9d73615bf98f3b5.r2.dev/gamescope-gamenative-20261223.1.tzst"
@@ -67,7 +74,7 @@ PINNED_HWDATA_PNP_IDS="$PINNED_TERMUX_PREFIX/share/hwdata/pnp.ids"
 REPACK_MTIME="@1798329600"
 
 usage() {
-    sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
 }
 
 log() { printf '== %s\n' "$*"; }
@@ -134,7 +141,7 @@ verify_repo_hashes() {
         fi
         checked=$((checked + 1))
     done < "$HASH_FILE"
-    printf 'Verified %d repository files (payload archive, patches 0001-0059, wlroots patches W1-W4)\n' "$checked"
+    printf 'Verified %d repository files (payload archive, patches 0001-0059, wlroots patches W1-W4, xserver patch X1)\n' "$checked"
     return "$failed"
 }
 
@@ -248,7 +255,7 @@ fi
 # ---------------------------------------------------------------------------
 # Build mode.
 # ---------------------------------------------------------------------------
-for cmd in bash git python3 curl tar xz zstd unzip make gcc g++ pkg-config ar sha256sum find awk sort comm file strings; do
+for cmd in bash git python3 curl tar xz zstd unzip make gcc g++ pkg-config ar patch sha256sum find awk sort comm file strings; do
     need_cmd "$cmd"
 done
 
@@ -292,6 +299,7 @@ ART_NAMES=(
     "android-ndk-r27d-linux.zip"
     "termuxfs-aarch64.tar"
     "wayland-1.26.0.tar.xz"
+    "wayland-1.24.0.tar.xz"
     "meson-1.13.1-py3-none-any.whl"
     "ninja-linux.zip"
     "libexpat1-dev.deb"
@@ -317,6 +325,7 @@ ART_URLS=(
     "https://dl.google.com/android/repository/android-ndk-r27d-linux.zip"
     "https://github.com/GameNative/termux-on-gha/releases/download/build-20260218/termuxfs-aarch64.tar"
     "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz"
+    "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.24.0/downloads/wayland-1.24.0.tar.xz"
     "https://files.pythonhosted.org/packages/03/61/c3c6dffe016ccdbb39811912124207cbc184720c37db79fc16536c738038/meson-1.13.1-py3-none-any.whl"
     "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip"
     "http://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1-dev_2.6.1-2build1_amd64.deb"
@@ -342,6 +351,7 @@ ART_SHAS=(
     "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9"
     "b088df560c9395d7c2cc797d208d8a727d1f06fc70e5ea34eef6118ef64a7e42"
     "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"
+    "82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536"
     "a00d772ab99f1388b360f9641563927261b27856f61d0f34e3efee791967acf7"
     "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"
     "2a0596d085e0e49688de2279430a27b719ef50ed01e74f896e84d110463197ad"
@@ -411,6 +421,7 @@ NDK_DIR="$NDK_ROOT_DIR/android-ndk-r27d"
 TERMUX_ROOT="$WORK/termuxfs/aarch64"
 TERMUX_PREFIX="$TERMUX_ROOT/data/data/com.termux/files/usr"
 GS_SRC="$WORK/gamescope"
+XW_SRC="$WORK/xserver"
 mkdir -p "$SRC_DIR" "$HOSTDEPS" "$HOSTTOOLS" "$HOST_BIN" "$NDK_ROOT_DIR" "$WORK/out"
 
 extract_deb() {
@@ -479,6 +490,23 @@ tar -xf "$CACHE_DIR/wayland-1.26.0.tar.xz" -C "$SRC_DIR"
 )
 [[ -x "$HOSTTOOLS/bin/wayland-scanner" ]] || die "host wayland-scanner missing"
 [[ -f "$HOSTTOOLS/lib/x86_64-linux-gnu/pkgconfig/wayland-scanner.pc" ]] || die "wayland-scanner.pc missing"
+
+log "Building host wayland-scanner 1.24.0 for Xwayland"
+tar -xf "$CACHE_DIR/wayland-1.24.0.tar.xz" -C "$SRC_DIR"
+(
+    cd "$SRC_DIR/wayland-1.24.0"
+    "$HOST_BIN/meson" setup "$WORK/wayland-1.24-build" \
+        --prefix="$WORK/xwayland-host" \
+        --libdir=lib/x86_64-linux-gnu \
+        -Dlibraries=false -Dscanner=true -Dtests=false \
+        -Ddocumentation=false -Ddtd_validation=false > "$WORK/wayland-1.24-setup.log" 2>&1
+    "$HOST_BIN/ninja" -C "$WORK/wayland-1.24-build" install > "$WORK/wayland-1.24-install.log" 2>&1
+)
+XW_HOST="$WORK/xwayland-host"
+XW_HOST_PC="$XW_HOST/lib/x86_64-linux-gnu/pkgconfig"
+[[ -x "$XW_HOST/bin/wayland-scanner" ]] || die "host wayland-scanner 1.24.0 missing"
+[[ "$("$XW_HOST/bin/wayland-scanner" --version 2>&1)" == "wayland-scanner 1.24.0" ]] || die "Xwayland host wayland-scanner is not 1.24.0"
+[[ -f "$XW_HOST_PC/wayland-scanner.pc" ]] || die "Xwayland wayland-scanner.pc missing"
 
 mkdir -p "$HOSTTOOLS/lib/x86_64-linux-gnu/pkgconfig"
 cat > "$HOSTTOOLS/lib/x86_64-linux-gnu/pkgconfig/xwayland.pc" <<'EOF'
@@ -595,6 +623,8 @@ mapfile -t GS_PATCHES < <(find "$PATCH_DIR" -maxdepth 1 -type f -name '00[0-5][0
 [[ "${#GS_PATCHES[@]}" -eq 38 ]] || die "expected 38 patch files in $PATCH_DIR (0001..0059), found ${#GS_PATCHES[@]}"
 mapfile -t WLR_PATCHES < <(find "$PATCH_DIR/wlroots" -maxdepth 1 -type f -name '*.patch' | LC_ALL=C sort)
 [[ "${#WLR_PATCHES[@]}" -eq 4 ]] || die "expected 4 wlroots patch files, found ${#WLR_PATCHES[@]}"
+mapfile -t XW_PATCHES < <(find "$PATCH_DIR/xserver" -maxdepth 1 -type f -name '*.patch' | LC_ALL=C sort)
+[[ "${#XW_PATCHES[@]}" -eq 1 ]] || die "expected 1 xserver patch file, found ${#XW_PATCHES[@]}"
 
 apply_patch_once() {
     local tree="$1" patch="$2" label
@@ -760,6 +790,109 @@ BUILT_GS_SHA="$(sha256_of "$BUILT_GS")"
 log "Built bin/gamescope sha256: $BUILT_GS_SHA"
 log "Shipped bin/gamescope sha256: $EXPECTED_GS_SHA"
 
+# --- Xwayland (GameNative/xserver + patch X1) ------------------------------
+log "Cloning GameNative/xserver $XW_COMMIT"
+GIT_TERMINAL_PROMPT=0 git init -q "$XW_SRC"
+GIT_TERMINAL_PROMPT=0 git -C "$XW_SRC" remote add origin "$XW_REPO_URL"
+GIT_TERMINAL_PROMPT=0 git -C "$XW_SRC" fetch -q --depth 1 origin "$XW_COMMIT"
+GIT_TERMINAL_PROMPT=0 git -C "$XW_SRC" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+[[ "$(git -C "$XW_SRC" rev-parse HEAD)" == "$XW_COMMIT" ]] || die "xserver checkout is not $XW_COMMIT"
+
+log "Applying xserver patch X1 (${#XW_PATCHES[@]} file)"
+apply_patch_once "$XW_SRC" "${XW_PATCHES[0]}"
+
+log "Preparing Xwayland deps overlay (xtrans 1.6.0, gbm.h)"
+XW_OVERLAY="$XW_SRC/android/deps/prefix"
+XW_XTRANS_TMP="$WORK/xserver-xtrans"
+rm -rf "$XW_OVERLAY" "$XW_XTRANS_TMP"
+mkdir -p "$XW_OVERLAY/include/X11/Xtrans" "$XW_OVERLAY/include" "$XW_OVERLAY/lib/pkgconfig" "$XW_XTRANS_TMP"
+tar -xf "$CACHE_DIR/xtrans-1.6.0.tar.xz" -C "$XW_XTRANS_TMP" --strip-components=1
+cp "$XW_XTRANS_TMP"/*.h "$XW_XTRANS_TMP"/*.c "$XW_OVERLAY/include/X11/Xtrans/"
+sed -e "s|@prefix@|$XW_OVERLAY|" -e 's|@exec_prefix@|${prefix}|' \
+    -e 's|@libdir@|${exec_prefix}/lib|' -e 's|@includedir@|${prefix}/include|' \
+    -e 's|@PACKAGE_VERSION@|1.6.0|' -e 's|@fchown_define@||' -e 's|@sticky_bit_define@||' \
+    "$XW_XTRANS_TMP/xtrans.pc.in" > "$XW_OVERLAY/lib/pkgconfig/xtrans.pc"
+for p in "$XW_SRC"/android/patches-xtrans/*.patch; do
+    if ! patch -d "$XW_OVERLAY/include/X11/Xtrans" -p0 -f -i "$p" > "$WORK/xserver-xtrans-patch.log" 2>&1; then
+        cat "$WORK/xserver-xtrans-patch.log" >&2
+        die "xtrans patch failed: $p"
+    fi
+done
+find "$XW_OVERLAY" -name '*.orig' -delete
+cp "$XW_SRC/android/deps/gbm.h" "$XW_OVERLAY/include/gbm.h"
+
+log "Generating xserver cross file"
+XW_CROSS="$XW_SRC/android/cross/aarch64-linux-android.txt"
+sed -e "s|@NDK_BIN@|$NDK_BIN|g" -e "s|@DEPS@|$TERMUX_PREFIX|g" -e "s|@REPO_DIR@|$XW_SRC|g" \
+    "$XW_SRC/android/cross/aarch64-linux-android.txt.in" > "$XW_CROSS"
+if grep -q '@NDK_BIN@\|@DEPS@\|@REPO_DIR@' "$XW_CROSS"; then
+    die "placeholders remain in xserver cross file"
+fi
+
+log "Configuring Xwayland (meson setup, log: $WORK/xwayland-meson-setup.log)"
+XW_BUILD="$XW_SRC/build-android"
+if ! (
+    cd "$XW_SRC"
+    env PKG_CONFIG_LIBDIR="$XW_HOST_PC:$HOSTDEPS/usr/lib/x86_64-linux-gnu/pkgconfig" \
+        PKG_CONFIG_PATH="$XW_HOST_PC:$HOSTDEPS/usr/lib/x86_64-linux-gnu/pkgconfig" \
+        "$HOST_BIN/meson" setup "$XW_BUILD" "$XW_SRC" \
+        --cross-file "$XW_CROSS" \
+        -Dprefix="$XW_RUNTIME_PREFIX" \
+        -Dxvfb=false \
+        -Dglamor=true -Dglx=true -Ddri3=true -Ddrm=true \
+        -Dlisten_tcp=false \
+        -Dlibdecor=false \
+        -Dmitshm=true \
+        -Dxdmcp=false -Dxdm-auth-1=false -Dsecure-rpc=false -Dlibunwind=false \
+        -Dxinerama=false -Dxv=false -Dxres=true \
+        -Dxace=false -Dxcsecurity=false \
+        -Dxf86bigfont=false -Dscreensaver=false \
+        -Dipv6=true \
+        -Dsha1=libcrypto \
+        -Dxkb_dir="$XW_RUNTIME_PREFIX/share/X11/xkb" \
+        -Dxkb_bin_dir="$XW_RUNTIME_PREFIX/bin" \
+        -Dxkb_output_dir="$XW_RUNTIME_PREFIX/tmp/xkb" \
+        -Ddefault_font_path="$XW_RUNTIME_PREFIX/share/fonts" \
+        > "$WORK/xwayland-meson-setup.log" 2>&1
+); then
+    tail -80 "$WORK/xwayland-meson-setup.log" >&2
+    die "Xwayland meson setup failed"
+fi
+
+python3 - "$XW_BUILD/build.ninja" "$XW_BUILD/include/dix-config.h" \
+        "$TERMUX_PREFIX/lib/dri" "$PINNED_XW_DRI_PATH" <<'PY'
+import sys
+ninja_path, config_path, old_dri, new_dri = sys.argv[1:5]
+s = open(ninja_path, encoding="utf-8").read()
+empty_rpath = s.count(" -Wl,-rpath, ")
+s = s.replace(" -Wl,-rpath, ", " ")
+open(ninja_path, "w", encoding="utf-8").write(s)
+c = open(config_path, encoding="utf-8").read()
+dri_count = c.count(old_dri) if old_dri else 0
+if old_dri:
+    c = c.replace(old_dri, new_dri)
+open(config_path, "w", encoding="utf-8").write(c)
+print("xserver build.ninja: removed %d empty rpath argument(s)" % empty_rpath)
+print("xserver dix-config.h: rewrote %d DRI_DRIVER_PATH prefix occurrence(s) to %s" % (dri_count, new_dri))
+if old_dri and old_dri != new_dri and dri_count == 0:
+    sys.exit("DRI_DRIVER_PATH prefix not found in dix-config.h")
+if empty_rpath == 0:
+    sys.exit("no empty -Wl,-rpath, argument found in build.ninja")
+PY
+
+log "Building Xwayland (ninja, log: $WORK/xwayland-build.log)"
+if ! env -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH "$HOST_BIN/ninja" -C "$XW_BUILD" -j "$JOBS" \
+        > "$WORK/xwayland-build.log" 2>&1; then
+    tail -80 "$WORK/xwayland-build.log" >&2
+    die "Xwayland ninja build failed"
+fi
+
+BUILT_XW="$XW_BUILD/hw/xwayland/Xwayland"
+[[ -x "$BUILT_XW" ]] || die "built Xwayland binary not found: $BUILT_XW"
+BUILT_XW_SHA="$(sha256_of "$BUILT_XW")"
+log "Built bin/Xwayland sha256: $BUILT_XW_SHA"
+log "Shipped bin/Xwayland sha256: $EXPECTED_XW_SHA"
+
 # --- assemble payload -------------------------------------------------------
 STAGE="$WORK/payload-stage"
 SHIPPED_EXTRACT="$WORK/payload-shipped"
@@ -774,12 +907,12 @@ mkdir -p "$STAGE" "$SHIPPED_EXTRACT"
 
 log "Extracting upstream base payload $BASE_PAYLOAD_NAME"
 tar --zstd -xf "$CACHE_DIR/$BASE_PAYLOAD_NAME" -C "$STAGE"
-log "Extracting shipped payload to take the pinned bin/Xwayland"
+log "Extracting shipped payload as the reference for comparison"
 tar --zstd -xf "$PAYLOAD" -C "$SHIPPED_EXTRACT"
-GOT_XW_SHA="$(sha256_of "$SHIPPED_EXTRACT/bin/Xwayland")"
-[[ "$GOT_XW_SHA" == "$EXPECTED_XW_SHA" ]] || die "shipped bin/Xwayland is $GOT_XW_SHA, expected $EXPECTED_XW_SHA"
+GOT_SHIPPED_XW_SHA="$(sha256_of "$SHIPPED_EXTRACT/bin/Xwayland")"
+[[ "$GOT_SHIPPED_XW_SHA" == "$EXPECTED_XW_SHA" ]] || die "shipped bin/Xwayland is $GOT_SHIPPED_XW_SHA, expected $EXPECTED_XW_SHA"
 install -m 0755 "$BUILT_GS" "$STAGE/bin/gamescope"
-install -m 0755 "$SHIPPED_EXTRACT/bin/Xwayland" "$STAGE/bin/Xwayland"
+install -m 0755 "$BUILT_XW" "$STAGE/bin/Xwayland"
 
 log "Verifying assembled payload tree against the hash list"
 PAYLOAD_OK=1
@@ -807,14 +940,14 @@ fi
 
 log "MISMATCH: rebuilt payload hash differs from the shipped payload"
 TREE_DIFF=0
-if ! python3 - "$STAGE" "$HASH_FILE" "$SHIPPED_EXTRACT" "$BUILT_GS" <<'PY'
+if ! python3 - "$STAGE" "$HASH_FILE" "$SHIPPED_EXTRACT" "$BUILT_GS" "$BUILT_XW" <<'PY'
 import hashlib
 import os
 import re
 import subprocess
 import sys
 
-stage, hashfile, shipped, built_gs = sys.argv[1:5]
+stage, hashfile, shipped, built_gs, built_xw = sys.argv[1:6]
 
 def sha(path):
     h = hashlib.sha256()
@@ -885,12 +1018,16 @@ for rel in sorted(set(sm) | set(em)):
     if sm.get(rel) != em.get(rel):
         print("TREE MISMATCH %s: built %s, shipped %s" % (rel, sm.get(rel), em.get(rel)))
 
-shipped_gs = os.path.join(shipped, "bin/gamescope")
-if os.path.isfile(shipped_gs) and os.path.isfile(built_gs):
-    a = open(shipped_gs, "rb").read()
-    b = open(built_gs, "rb").read()
+for rel, shipped_bin, built_bin in (
+    ("bin/gamescope", os.path.join(shipped, "bin/gamescope"), built_gs),
+    ("bin/Xwayland", os.path.join(shipped, "bin/Xwayland"), built_xw),
+):
+    if not (os.path.isfile(shipped_bin) and os.path.isfile(built_bin)):
+        continue
+    a = open(shipped_bin, "rb").read()
+    b = open(built_bin, "rb").read()
     if a != b:
-        print("bin/gamescope byte diff: built %d bytes, shipped %d bytes" % (len(b), len(a)))
+        print("%s byte diff: built %d bytes, shipped %d bytes" % (rel, len(b), len(a)))
         n = min(len(a), len(b))
         idx = [i for i in range(n) if a[i] != b[i]]
         if idx:
@@ -915,7 +1052,7 @@ if os.path.isfile(shipped_gs) and os.path.isfile(built_gs):
             print("  %s embedded build-host paths: %d" % (label, len(paths)))
             for x in paths[:12]:
                 print("      " + x)
-        for label, p in (("shipped", shipped_gs), ("built", built_gs)):
+        for label, p in (("shipped", shipped_bin), ("built", built_bin)):
             try:
                 out = subprocess.check_output(["readelf", "-p", ".comment", p],
                                               text=True, stderr=subprocess.DEVNULL)
@@ -939,11 +1076,12 @@ if [[ "$PAYLOAD_OK" -eq 1 && "$TREE_DIFF" -eq 0 ]]; then
     echo "with --sort=name --mtime=$REPACK_MTIME --owner=0 --group=0 --numeric-owner and zstd 1.5.5 -19 -q."
     echo "This host: $(tar --version | head -n 1); $(zstd --version 2>&1 | head -n 1)."
 else
-    echo "Why: bin/gamescope is built from GameNative/gamescope $GS_COMMIT plus patch train 0001-0059;"
-    echo "a difference there means the source, patch train, toolchain, or compile flags differ from"
-    echo "the pinned build (compare the byte/string and .comment lines above). Other payload files"
-    echo "come from the verified 20261223.1 base payload and the pinned bin/Xwayland; a difference"
-    echo "there means the base payload, Xwayland binary, or hash list changed."
+    echo "Why: bin/gamescope is built from GameNative/gamescope $GS_COMMIT plus patch train 0001-0059,"
+    echo "and bin/Xwayland is built from GameNative/xserver $XW_COMMIT plus xserver patch X1"
+    echo "(tools/gamescope/patches/xserver/0001-X1-runtime-payload-prefix.patch); a difference there"
+    echo "means the source, patches, toolchain, or compile flags differ from the pinned build (compare the"
+    echo "byte/string and .comment lines above). Other payload files come from the verified 20261223.1 base"
+    echo "payload; a difference there means the base payload or hash list changed."
 fi
 
 if [[ "$ALLOW_DIFF" -eq 1 ]]; then
