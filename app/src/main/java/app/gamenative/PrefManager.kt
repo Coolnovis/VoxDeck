@@ -308,6 +308,15 @@ object PrefManager {
             setPref(GAMESCOPE_GUEST_GL, value)
         }
 
+    // Default Mali Venus switch for new containers and resets: "" = auto (the maliVenus extra
+    // stays unset), "1" = on, "0" = off (see MaliVenus.encode/decode).
+    private val MALI_VENUS = stringPreferencesKey("maliVenus")
+    var maliVenus: String
+        get() = getPref(MALI_VENUS, "")
+        set(value) {
+            setPref(MALI_VENUS, value)
+        }
+
     private val DISPLAY_RENDERER_MODE = stringPreferencesKey("display_renderer_mode")
     var displayRendererMode: String
         get() {

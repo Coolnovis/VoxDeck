@@ -12,12 +12,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.gamenative.PluviaApp
 import app.gamenative.R
+import app.gamenative.accessibility.speech.VoxDeckSpeechRouter
 import app.gamenative.display.GamescopeSettings
+import app.gamenative.mali.MaliVenus
 import app.gamenative.ui.component.ThemedSlider
 import app.gamenative.ui.component.settings.SettingsListDropdown
 import app.gamenative.ui.component.settings.SettingsListDropdownSearchable
@@ -46,6 +49,7 @@ fun GraphicsTabContent(
     isHtml5: Boolean = false,
 ) {
     val config = state.config.value
+    val context = LocalContext.current
     val isX11Display = Container.isX11Display(config.containerVariant, config.displayServer)
     SettingsGroup() {
         CompositionLocalProvider(
@@ -119,6 +123,41 @@ fun GraphicsTabContent(
                         val cfg = KeyValueSet(config.graphicsDriverConfig)
                         cfg.put("quality", if (idx == 1) "high" else "low")
                         state.config.value = config.copy(graphicsDriverConfig = cfg.toString())
+                    },
+                )
+            }
+            // Mali only: route Vulkan through Venus (bionic ICD -> vtest server). Hidden on every other GPU.
+            if (remember { MaliVenus.isMali(context) }) {
+                // Tri-state: Auto leaves the maliVenus extra unset, so the MaliAutoRoute rule decides
+                // (Venus off on a G2-Ultra); On and Off write an explicit "1"/"0".
+                SettingsListDropdown(
+                    colors = settingsTileColors(),
+                    title = { Text(text = stringResource(R.string.mali_venus)) },
+                    subtitle = { Text(text = stringResource(R.string.mali_venus_description)) },
+                    value = when {
+                        config.maliVenus == null -> 0
+                        config.maliVenus == true -> 1
+                        else -> 2
+                    },
+                    items = listOf(
+                        stringResource(R.string.mali_venus_auto),
+                        stringResource(R.string.mali_venus_on),
+                        stringResource(R.string.mali_venus_off),
+                    ),
+                    onItemSelected = { idx ->
+                        val next = when (idx) {
+                            1 -> true
+                            2 -> false
+                            else -> null
+                        }
+                        state.config.value = config.copy(maliVenus = next)
+                        VoxDeckSpeechRouter.announce(
+                            when {
+                                next == null -> "Mali Venus graphics auto for the next launch"
+                                next == true -> "Mali Venus graphics on for the next launch"
+                                else -> "Mali Venus graphics off for the next launch"
+                            },
+                        )
                     },
                 )
             }

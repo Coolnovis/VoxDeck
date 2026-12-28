@@ -1,0 +1,148 @@
+A63 — signal a shm Wayland commit ready on a gamenative-drm session, and never
+leave a commit waiting on a waiter that refused its fence
+
+The vc33 log (payload 20261227.1-mali, wine_debug.log (17)) accepts exactly one
+Wayland commit for the game window (`commit accepted for win=0xb4000072016b98f0
+1920x1080 tex=1920x1080 drm=0x34325258`, Xwayland's shm XR24 buffer), and right
+after it reports `waitable: Failed to add waitable: Bad file descriptor`. Every
+paint line says `layers=0 focus=0x0 skipped: valid=0`, and there are no composite,
+Present, Commit or output-image lines: steamcompmgr never had a window with a
+done commit, so no window got focus and paint_all skipped every frame.
+
+In update_wayland_res, a commit with no explicit-sync event fd that is not a
+dma-buf goes to `newCommit->vulkanTex->memoryFence()`. On this route the buffer
+is an Xwayland shm buffer: A60 made its import a plain device-local image and
+A56 notes that the Adreno ICD has no dma-buf export, so vkGetMemoryFdKHR(DMA_BUF)
+fails and memoryFence() returns -1. SetFence(-1) then g_ImageWaiter.AddWaitable()
+calls epoll_ctl(-1), which fails with EBADF. The waitable is never registered,
+commit_t::Signal() never runs, the commit is never marked done, and
+window_has_commits() stays false forever: global focus stays null, the window's
+outdatedInteractiveFocus stays set, layers is 0, and nothing is composited or
+committed to DRM. The shm pixels are already uploaded and synchronously waited
+inside vulkan_create_texture_from_wlr_buffer before the commit is accepted, so
+there is no asynchronous work left to poll.
+
+A63 changes only a gamenative-drm session (GAMENATIVE_DRM_SOCKET set):
+
+* In update_wayland_res, a non-dmabuf commit with no event fd is marked
+  bKnownReady and Signal()ed at once instead of asking for a memoryFence() (the
+  shm import was already uploaded and waited synchronously at import).
+* If g_ImageWaiter.AddWaitable() fails on a gamenative session, the commit is
+  Signal()ed anyway and the fence fd is logged, so a commit can never sit
+  forever in the commit queue because its waiter was refused.
+* After a commit is marked done, if the window is not the current focus of any
+  connector, MakeFocusDirty() is requested on a gamenative session, so the
+  focus reroll and repaint cannot depend on outdatedInteractiveFocus alone.
+* Diagnostics (rate-limited `gamenative A63:` lines on stderr, only on a
+  gamenative-drm session): the shm commit signaled ready, the waiter failure
+  fallback with the fd, commit done with focused / outdatedFocus / queue size,
+  and the focus reroll result (focus window, has_commits, queue size, input
+  window).
+
+Other sessions (real KMS, X11 backend, non-gamenative) keep the old code path.
+A62 diagnostics stay.
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -5638,6 +5638,19 @@ determine_and_apply_focus( global_focus_t *pFocus )
+ 		wlserver_unlock();
+ 	}
+ 
++	{
++		static uint32_t s_uA63Focus = 0;
++		if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA63Focus, 12, 600 ) )
++		{
++			steamcompmgr_win_t *pF = pFocus->focusWindow;
++			fprintf( stderr, "gamenative A63: focus reroll key=0x%llx focus=%p appID=%u xid=0x%x has_commits=%d queue=%zu input=%p\n",
++				(unsigned long long) pFocus->ulVirtualFocusKey, (void *) pF, (unsigned) ( pF ? pF->appID : 0u ),
++				( pF && pF->type == steamcompmgr_win_type_t::XWAYLAND ) ? (unsigned) pF->xwayland().id : 0u,
++				int( pF && window_has_commits( pF ) ), pF ? pF->commit_queue.size() : size_t(0),
++				(void *) pFocus->inputFocusWindow );
++		}
++	}
++
+ 	pFocus->ulCurrentFocusSerial = GetFocusSerial();
+ }
+ 
+@@ -8004,6 +8017,23 @@ bool handle_done_commit( steamcompmgr_win_t *w, xwayland_ctx_t *ctx, uint64_t co
+ 			w->commit_queue[ j ]->present_margin = earliestPresentTime - earliestLatchTime;
+ 			bFoundWindow = true;
+ 
++			bool bA63Focused = false;
++			for ( auto &iter : g_VirtualConnectorFocuses )
++			{
++				if ( iter.second.focusWindow == w )
++				{
++					bA63Focused = true;
++					break;
++				}
++			}
++			{
++				static uint32_t s_uA63Done = 0;
++				if ( gamenative_a62_paint_session() && gamenative_a62_paint_sample( s_uA63Done, 12, 600 ) )
++					fprintf( stderr, "gamenative A63: commit #%lu done for win=%p (%s): focused=%d outdatedFocus=%d queue=%zu\n",
++						(unsigned long) commitID, (void *) w, w->debug_name(), int( bA63Focused ),
++						int( w->outdatedInteractiveFocus ), w->commit_queue.size() );
++			}
++
+ 			// Window just got a new available commit, determine if that's worth a repaint
+ 
+ 			// If this is a forwarded vr plane, repaint
+@@ -8067,7 +8097,7 @@ bool handle_done_commit( steamcompmgr_win_t *w, xwayland_ctx_t *ctx, uint64_t co
+ 				}
+ 			}
+ 
+-			if ( w->outdatedInteractiveFocus )
++			if ( w->outdatedInteractiveFocus || ( gamenative_a62_paint_session() && !bA63Focused ) )
+ 			{
+ 				MakeFocusDirty();
+ 				w->outdatedInteractiveFocus = false;
+@@ -8650,6 +8680,24 @@ void update_wayland_res(CommitDoneList_t *doneCommits, steamcompmgr_win_t *w, Re
+ 		{
+ 			fence = dup( dmabuf.fd[0] );
+ 		}
++		else if ( gamenative_a62_paint_session() )
++		{
++			// gamenative A63: a shm import has no pollable fence on this route.
++			// vulkan_create_texture_from_wlr_buffer uploads the shm copy and waits
++			// for that copy before it returns, and A60 makes the image a plain
++			// device-local one (not backed by a daemon pool buffer), so
++			// memoryFence() -> vkGetMemoryFdKHR(DMA_BUF) is refused by the ICD
++			// (there is no dma-buf export on the Adreno driver, A56) and returns
++			// -1. AddWaitable(-1) failed with EBADF, the commit never got done,
++			// window_has_commits() stayed false, no window got focus, and
++			// paint_all skipped every frame. The pixels are ready now: signal the
++			// commit instead of waiting on an fd that does not exist.
++			bKnownReady = true;
++			static uint32_t s_uA63NoFence = 0;
++			if ( gamenative_a62_paint_sample( s_uA63NoFence, 8, 600 ) )
++				fprintf( stderr, "gamenative A63: commit #%lu for win=%p is a shm import with no pollable fence on gamenative-drm (uploaded and waited at import); signaling it ready\n",
++					(unsigned long) newCommit->commitID, (void *) w );
++		}
+ 		else
+ 		{
+ 			fence = newCommit->vulkanTex->memoryFence();
+@@ -8661,8 +8709,20 @@ void update_wayland_res(CommitDoneList_t *doneCommits, steamcompmgr_win_t *w, Re
+ 		newCommit->SetFence( fence, mango_nudge, uMangoMsgType, doneCommits );
+ 		if ( bKnownReady )
+ 			newCommit->Signal();
+-		else
+-			g_ImageWaiter.AddWaitable( newCommit.get() );
++		else if ( !g_ImageWaiter.AddWaitable( newCommit.get() ) )
++		{
++			// gamenative A63: a commit whose fence cannot be added to the waiter
++			// would hang the same way (no done, no focus, no paint). Never leave
++			// it waiting on gamenative-drm; signal it ready and log the fd.
++			static uint32_t s_uA63BadWaitable = 0;
++			if ( gamenative_a62_paint_session() )
++			{
++				if ( gamenative_a62_paint_sample( s_uA63BadWaitable, 8, 600 ) )
++					fprintf( stderr, "gamenative A63: commit #%lu for win=%p: fence fd %d could not be added to the waiter; signaling it ready\n",
++						(unsigned long) newCommit->commitID, (void *) w, fence );
++				newCommit->Signal();
++			}
++		}
+ 	}
+ 
+ 	w->commit_queue.push_back( std::move(newCommit) );

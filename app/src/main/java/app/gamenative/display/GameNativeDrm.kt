@@ -7,12 +7,33 @@ import android.os.SystemClock
 import android.view.Surface
 import app.gamenative.PluviaApp
 import app.gamenative.events.AndroidEvent
+import app.gamenative.mali.MaliVenus
 import com.winlator.widget.FrameRating
+import timber.log.Timber
 
 /** JNI binding for `libgamenative_drm.so` (Gamescope display-server mode); failures are logged under `GN_DRM`. */
 object GameNativeDrm {
-    init {
-        System.loadLibrary("gamenative_drm")
+    /**
+     * The daemon library matching the GPU's gamescope stack: Mali stages the 20261223.1 payload and
+     * loads the upstream daemon (`libgamenative_drm_mali.so`); every other GPU stays on the old
+     * daemon (`libgamenative_drm.so`) that matches the standard payload.
+     */
+    private val libraryName: String = try {
+        val context = PluviaApp.appContext()
+        if (context != null && MaliVenus.isMali(context)) "gamenative_drm_mali" else "gamenative_drm"
+    } catch (e: Throwable) {
+        Timber.w(e, "Could not detect Mali GPU for the daemon library; using gamenative_drm")
+        "gamenative_drm"
+    }
+
+    /** False when `lib<libraryName>.so` cannot load on this device; every native below then throws. */
+    @JvmStatic
+    val isLoaded: Boolean = try {
+        System.loadLibrary(libraryName)
+        true
+    } catch (e: UnsatisfiedLinkError) {
+        Timber.w(e, "lib%s.so could not be loaded; gamescope is unavailable", libraryName)
+        false
     }
 
     /** [nativeRetargetSurface] return when no daemon session is running. */
@@ -199,9 +220,9 @@ object GameNativeDrm {
 
     // -- input injector (no-ops until the injector connects to gamescope) ---
 
-    /** Absolute pointer position in output coordinates. */
+    /** Absolute pointer position: (x, y) on a width x height extent that covers the output. */
     @JvmStatic
-    external fun nativePointerAbsolute(x: Int, y: Int)
+    external fun nativePointerAbsolute(x: Int, y: Int, width: Int, height: Int)
 
     @JvmStatic
     external fun nativePointerMotion(dx: Int, dy: Int)
@@ -217,4 +238,8 @@ object GameNativeDrm {
     /** evdev key code. */
     @JvmStatic
     external fun nativeKey(keyCode: Int, pressed: Boolean)
+
+    /** Committed text (UTF-8) typed through gamescope's input method, for characters no keycode can carry. */
+    @JvmStatic
+    external fun nativeText(text: String)
 }

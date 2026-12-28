@@ -387,6 +387,11 @@ class PluviaApp : SplitCompatApplication() {
         private lateinit var instance: PluviaApp
         private var cachedDefaultScreenSize: String? = null
 
+        /** Application context for early bindings (GPU-specific JNI library choice); null before onCreate. */
+        @JvmStatic
+        fun appContext(): android.content.Context? =
+            if (::instance.isInitialized) instance.applicationContext else null
+
         // TODO: find a way to make this saveable, this is terrible (leak that memory baby)
         internal var xEnvironment: XEnvironment? = null
         internal var xServerView: XServerRendererView? = null

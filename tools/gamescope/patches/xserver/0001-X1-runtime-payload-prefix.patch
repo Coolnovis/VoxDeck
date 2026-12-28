@@ -1,0 +1,200 @@
+diff --git a/os/gn_runtime.h b/os/gn_runtime.h
+new file mode 100644
+index 000000000..0362c1c9e
+--- /dev/null
++++ b/os/gn_runtime.h
+@@ -0,0 +1,58 @@
++/*
++ * Runtime payload directory for VoxDeck's gamescope payload.
++ *
++ * GameNative's Xwayland bakes its app data directory in at build time. The
++ * payload can sit anywhere on VoxDeck (and in a test build with a different
++ * package name), so resolve the directory at run time instead:
++ * VOXDECK_GAMESCOPE_DIR, else WLR_XWAYLAND with /bin/Xwayland removed, else
++ * the compile-time GameNative prefix.
++ */
++
++#ifndef GN_RUNTIME_H
++#define GN_RUNTIME_H
++
++#include <limits.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static const char *
++gn_runtime_prefix(void)
++{
++    static char dir[PATH_MAX];
++    static bool ready;
++    const char *env;
++    size_t len;
++
++    if (ready)
++        return dir;
++
++    env = getenv("VOXDECK_GAMESCOPE_DIR");
++    if (env == NULL || env[0] == '\0')
++        env = getenv("WLR_XWAYLAND");
++    dir[0] = '\0';
++    if (env != NULL && env[0] != '\0') {
++        len = strlen(env);
++        if (len > strlen("/bin/Xwayland") &&
++            strcmp(env + len - strlen("/bin/Xwayland"), "/bin/Xwayland") == 0) {
++            len -= strlen("/bin/Xwayland");
++            if (len >= sizeof(dir))
++                len = sizeof(dir) - 1;
++            memcpy(dir, env, len);
++            dir[len] = '\0';
++        }
++        else if (len < sizeof(dir)) {
++            strcpy(dir, env);
++            len = strlen(dir);
++            while (len >= 2 && dir[len - 1] == '/')
++                dir[--len] = '\0';
++        }
++    }
++    if (dir[0] == '\0')
++        strcpy(dir, "/data/user/0/app.gamenative/files/gamescope");
++    ready = true;
++    return dir;
++}
++
++#endif /* GN_RUNTIME_H */
+diff --git a/os/osinit.c b/os/osinit.c
+index e14294187..b869a4357 100644
+--- a/os/osinit.c
++++ b/os/osinit.c
+@@ -52,6 +52,7 @@ SOFTWARE.
+ #include <X11/X.h>
+ #include "os.h"
+ #include "osdep.h"
++#include "gn_runtime.h"
+ #include "opaque.h"
+ #include <X11/Xos.h>
+ #include <signal.h>
+@@ -237,10 +238,8 @@ OsInit(void)
+         if (write(2, fname, 0) == -1) {
+             FILE *err;
+ 
+-            if (strlen(display) + strlen(ADMPATH) + 1 < sizeof fname)
+-                snprintf(fname, sizeof(fname), ADMPATH, display);
+-            else
+-                strcpy(fname, devnull);
++            snprintf(fname, sizeof(fname), "%s/adm/X%smsgs",
++                     gn_runtime_prefix(), display);
+             /*
+              * uses stdio to avoid os dependencies here,
+              * a real os would use
+diff --git a/os/utils.c b/os/utils.c
+index 5fc23d2bc..d10ade40e 100644
+--- a/os/utils.c
++++ b/os/utils.c
+@@ -66,6 +66,7 @@ __stdcall unsigned long GetTickCount(void);
+ #include <X11/Xwinsock.h>
+ #endif
+ #include <X11/Xos.h>
++#include "gn_runtime.h"
+ #include <stdio.h>
+ #include <time.h>
+ #if !defined(WIN32) || !defined(__MINGW32__)
+@@ -260,10 +261,16 @@ LockServer(void)
+ {
+     char tmp[PATH_MAX], pid_str[12];
+     int lfd, i, haslock, l_pid, t;
+-    const char *tmppath = LOCK_DIR;
++    char tmppath[PATH_MAX];
+     int len;
+     char port[20];
+ 
++    /*
++     * Server lock files live in the payload's tmp directory, not the
++     * compile-time GameNative prefix.
++     */
++    snprintf(tmppath, sizeof(tmppath), "%s/tmp", gn_runtime_prefix());
++
+     if (nolock || NoListenAll)
+         return;
+     /*
+diff --git a/xkb/ddxLoad.c b/xkb/ddxLoad.c
+index 6d6146cc2..c3a28436a 100644
+--- a/xkb/ddxLoad.c
++++ b/xkb/ddxLoad.c
+@@ -41,6 +41,7 @@ THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ #include <X11/extensions/XKM.h>
+ 
+ #include "os/osdep.h"
++#include "os/gn_runtime.h"
+ 
+ #include "inputstr.h"
+ #include "scrnintstr.h"
+@@ -69,8 +70,14 @@ OutputDirectory(char *outdir, size_t size)
+     int r = -1;
+ 
+ #ifndef WIN32
++    char gn_output_dir[PATH_MAX];
++
++    snprintf(gn_output_dir, sizeof(gn_output_dir), "%s/tmp/xkb", gn_runtime_prefix());
++
+     /* Can we write an xkm and then open it too? */
+-    if (access(XKM_OUTPUT_DIR, W_OK | X_OK) == 0) {
++    if (access(gn_output_dir, W_OK | X_OK) == 0) {
++        directory = gn_output_dir;
++    } else if (access(XKM_OUTPUT_DIR, W_OK | X_OK) == 0) {
+         directory = XKM_OUTPUT_DIR;
+     } else {
+         const char *xdg_runtime_dir = getenv("XDG_RUNTIME_DIR");
+@@ -91,8 +98,9 @@ OutputDirectory(char *outdir, size_t size)
+     if (directory)
+         r = snprintf(outdir, size, "%s%s", directory, pathsep);
+     if (r < 0 || r >= size) {
+-        assert(strlen("/data/user/0/app.gamenative/files/gamescope/tmp/") < size);
+-        strcpy(outdir, "/data/user/0/app.gamenative/files/gamescope/tmp/");
++        r = snprintf(outdir, size, "%s/tmp/xkb/", gn_runtime_prefix());
++        if (r < 0 || r >= size)
++            outdir[0] = '\0';
+     }
+ }
+ 
+diff --git a/xkb/xkbInit.c b/xkb/xkbInit.c
+index 0dbcdb7d5..594a4ed83 100644
+--- a/xkb/xkbInit.c
++++ b/xkb/xkbInit.c
+@@ -48,6 +48,7 @@ THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ #include "xkbgeom.h"
+ #include <X11/extensions/XKMformat.h>
+ #include "xkbfile.h"
++#include "os/gn_runtime.h"
+ 
+ #define	CREATE_ATOM(s)	MakeAtom(s,sizeof(s)-1,1)
+ 
+@@ -87,6 +88,28 @@ typedef struct _SrvXkmInfo {
+ 
+ const char *XkbBaseDirectory = XKB_BASE_DIRECTORY;
+ const char *XkbBinDirectory = XKB_BIN_DIRECTORY;
++/*
++ * GameNative's build bakes its app directory into XKB_BASE_DIRECTORY and
++ * XKB_BIN_DIRECTORY. On VoxDeck the payload lives elsewhere (app.voxdeck or
++ * app.voxdeck.hstest), so set both from gn_runtime_prefix() at load time:
++ * VOXDECK_GAMESCOPE_DIR, else WLR_XWAYLAND without /bin/Xwayland, else the
++ * compile-time GameNative prefix.
++ */
++static char gn_xkb_base_dir[PATH_MAX];
++static char gn_xkb_bin_dir[PATH_MAX];
++
++__attribute__((constructor))
++static void
++gn_xkb_dirs_init(void)
++{
++    const char *prefix = gn_runtime_prefix();
++
++    snprintf(gn_xkb_base_dir, sizeof(gn_xkb_base_dir), "%s/share/X11/xkb", prefix);
++    snprintf(gn_xkb_bin_dir, sizeof(gn_xkb_bin_dir), "%s/bin", prefix);
++    XkbBaseDirectory = gn_xkb_base_dir;
++    XkbBinDirectory = gn_xkb_bin_dir;
++}
++
+ static int XkbWantAccessX = 0;
+ 
+ static char *XkbRulesDflt = NULL;

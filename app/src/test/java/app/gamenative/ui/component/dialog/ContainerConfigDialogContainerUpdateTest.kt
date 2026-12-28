@@ -9,15 +9,21 @@ import app.gamenative.db.PluviaDatabase
 import app.gamenative.enums.AppType
 import app.gamenative.enums.OS
 import app.gamenative.enums.ReleaseState
+import app.gamenative.mali.MaliVenus
 import app.gamenative.service.DownloadService
 import app.gamenative.service.SteamService
 import app.gamenative.utils.ContainerUtils
+import app.gamenative.utils.FakeDataStore
+import app.gamenative.utils.PrefManagerTestScope
+import app.gamenative.utils.installFakePrefManager
 import com.winlator.container.Container
 import com.winlator.container.ContainerData
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,9 +40,13 @@ class ContainerConfigDialogContainerUpdateTest {
     private lateinit var context: Context
     private lateinit var tempDir: File
     private lateinit var container: Container
+    private lateinit var prefScope: PrefManagerTestScope
 
     @Before
     fun setUp() {
+        // Tests get a bare Application (no PluviaApp), so PrefManager needs a backing store before
+        // DownloadService.populateDownloadService reads its external storage path.
+        prefScope = installFakePrefManager(FakeDataStore())
         context = ApplicationProvider.getApplicationContext()
         tempDir = File.createTempFile("container_test_", null)
         tempDir.delete()
@@ -95,6 +105,11 @@ class ContainerConfigDialogContainerUpdateTest {
                 writeText("REGEDIT4\n")
             }
         }
+    }
+
+    @After
+    fun tearDown() {
+        prefScope.close()
     }
 
     @Test
@@ -681,6 +696,42 @@ class ContainerConfigDialogContainerUpdateTest {
         ContainerUtils.applyToContainer(context, container, containerData, saveToDisk = false)
 
         assertTrue(container.isPortraitMode)
+    }
+
+    @Test
+    fun maliVenus_absentExtraStaysAbsentThroughRoundTrip() {
+        // Auto is the absent maliVenus extra: saving any setting must not turn auto into explicit "1".
+        assertEquals("", container.getExtra(MaliVenus.EXTRA, ""))
+        val containerData = ContainerUtils.toContainerData(container)
+        assertNull(containerData.maliVenus)
+
+        ContainerUtils.applyToContainer(context, container, containerData, saveToDisk = false)
+
+        assertNull(MaliVenus.state(container))
+        assertEquals("", container.getExtra(MaliVenus.EXTRA, ""))
+        assertFalse(container.getExtraData().has(MaliVenus.EXTRA))
+    }
+
+    @Test
+    fun maliVenus_explicitChoicesRoundTripAndAutoClearsTheExtra() {
+        container.putExtra(MaliVenus.EXTRA, "0")
+        val off = ContainerUtils.toContainerData(container)
+        assertEquals(false, off.maliVenus)
+        ContainerUtils.applyToContainer(context, container, off, saveToDisk = false)
+        assertEquals("0", container.getExtra(MaliVenus.EXTRA, ""))
+        assertEquals(false, MaliVenus.state(container))
+
+        container.putExtra(MaliVenus.EXTRA, "1")
+        val on = ContainerUtils.toContainerData(container)
+        assertEquals(true, on.maliVenus)
+        ContainerUtils.applyToContainer(context, container, on, saveToDisk = false)
+        assertEquals("1", container.getExtra(MaliVenus.EXTRA, ""))
+        assertEquals(true, MaliVenus.state(container))
+
+        // Picking Auto again removes the explicit value, so the GPU auto rule applies once more.
+        ContainerUtils.applyToContainer(context, container, on.copy(maliVenus = null), saveToDisk = false)
+        assertNull(MaliVenus.state(container))
+        assertFalse(container.getExtraData().has(MaliVenus.EXTRA))
     }
 }
 
