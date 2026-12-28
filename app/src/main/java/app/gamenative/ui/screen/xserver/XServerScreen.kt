@@ -4942,6 +4942,18 @@ private fun setupXEnvironment(
                 containerVariantChanged = containerVariantChanged,
                 onError = onGameLaunchError
             )
+            // Audiogame Manager games whose recipes name Windows runtimes
+            // (winetricks verbs) get them applied to the shared prefix here,
+            // the one place a guest executor exists; a no-op for every
+            // other game and once the runtimes probe as present.
+            if (!bootToContainer && !testGraphics) {
+                app.gamenative.accessibility.agm.AgmRuntimeInstaller.ensureForLaunch(
+                    context,
+                    container,
+                    imageFs,
+                    guestProgramLauncherComponent,
+                )
+            }
             if (container.isLaunchHeadlessSteam && gameSource == GameSource.STEAM && !bootToContainer) {
                 runSteamHostCegPass(appId, imageFs, guestProgramLauncherComponent, onGameLaunchError)
             }

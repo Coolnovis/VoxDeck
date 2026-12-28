@@ -249,7 +249,20 @@ object AudiogameInstaller {
             // Record the preferred launcher executable relative path for multi-EXE games.
             resolveAndWriteLauncherHint(targetDir, recipe)
 
-            onProgress("Finished installing ${recipe.name}")
+            // Recipe runtimes (winetricks verbs) cannot be applied here:
+            // installing them needs a Wine session, which only exists at
+            // launch time (see AgmRuntimeInstaller). Say so now, so the
+            // first launch's setup time does not read as a hang.
+            val runtimePlan = AgmWinetricks.plan(recipe)
+            if (runtimePlan.toApply.isNotEmpty()) {
+                onProgress(
+                    "Finished installing ${recipe.name}. The Windows runtimes it needs (" +
+                        runtimePlan.toApply.joinToString(", ") { it.displayName } +
+                        ") will be set up the first time you play.",
+                )
+            } else {
+                onProgress("Finished installing ${recipe.name}")
+            }
             Result.success(targetDir)
         } catch (e: Exception) {
             Timber.e(e, "[VoxDeckAGM] Install failed for %s", recipe.name)
@@ -291,7 +304,7 @@ object AudiogameInstaller {
         return rel
     }
 
-    private fun downloadWithFallback(
+    internal fun downloadWithFallback(
         originalUrl: String,
         destination: File,
         onPercent: (Int) -> Unit,
@@ -463,7 +476,7 @@ object AudiogameInstaller {
         runSevenZz(extractArgs, okExitCodes = setOf(0, 1))
     }
 
-    private fun runSevenZz(args: List<String>, okExitCodes: Set<Int> = setOf(0)): String {
+    internal fun runSevenZz(args: List<String>, okExitCodes: Set<Int> = setOf(0)): String {
         val process = ProcessBuilder(args)
             .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
             .redirectErrorStream(true)
