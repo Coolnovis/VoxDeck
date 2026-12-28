@@ -72,6 +72,15 @@ object GameNativeDrm {
     external fun nativeScanoutLayout(): String
 
     /**
+     * Copy one frame from the daemon's SurfaceControl layer (Read Screen on Gamescope), cropped to
+     * the source rectangle the layer is showing. Returns ARGB_8888 pixels, or null when no frame is
+     * available. [info] receives `width, height, bufferWidth, bufferHeight, srcLeft, srcTop,
+     * srcRight, srcBottom`.
+     */
+    @JvmStatic
+    external fun nativeGrabLayer(info: IntArray): IntArray?
+
+    /**
      * Adopt a new display window for a RUNNING session without ending it: rebuild the publish
      * layer from [surface] and re-present the retained last frame, so a display power cycle keeps
      * the daemon, its sockets and the gamescope connection alive.

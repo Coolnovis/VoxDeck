@@ -151,8 +151,14 @@ fun VoxDeckGameOverlay(
             screenTextResult = null
             showScreenTextDialog = true
             scope.launch {
-                screenTextResult = VoxDeckScreenText.read(hostView)
-                screenTextBusy = false
+                try {
+                    screenTextResult = VoxDeckScreenText.read(hostView)
+                } catch (t: Throwable) {
+                    screenTextResult = VoxDeckScreenText.Result.Failed("Couldn't read the game screen.")
+                } finally {
+                    // Always release the guard, or every later tap on Read Screen is ignored.
+                    screenTextBusy = false
+                }
             }
         }
     }

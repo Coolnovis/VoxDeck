@@ -1,0 +1,269 @@
+diff --git a/modules/gndrm-android/src/asc.rs b/modules/gndrm-android/src/asc.rs
+index 405aeab..8f58e14 100644
+--- a/modules/gndrm-android/src/asc.rs
++++ b/modules/gndrm-android/src/asc.rs
+@@ -73,6 +73,7 @@ use gndrm_uapi::wire::{
+     scanout_ahb_format, BufferReleased, FrameAcquired, FrameCapSubscribe, LsfgConfig, PresentMark,
+     PresentRequest, ScanoutAllocReq, ScanoutAllocResp, CAP_FRAME_CAP, CAP_PRESENT_ID,
+     CAP_RELEASE_NOTE, CAP_ROUTE_NOTE, CAP_VSYNC_NOTE, SCANOUT_POOL_COMPRESSED, SCANOUT_POOL_LINEAR,
++    ScanoutLayout,
+ };
+ 
+ use crate::ffi;
+@@ -1832,6 +1833,17 @@ const SUPERSEDED_LOG_EVERY: u64 = 120;
+ const DIRECT_PROBE_FIRST: u64 = 4;
+ const DIRECT_PROBE_EVERY: u64 = 600;
+ 
++/// One frame copied out of the layer for Read Screen (see
++/// [`AscState::grab_last_frame`]).
++pub struct GrabbedFrame {
++    pub pixels: Vec<i32>,
++    pub width: i32,
++    pub height: i32,
++    pub buffer_width: i32,
++    pub buffer_height: i32,
++    pub src: (i32, i32, i32, i32),
++}
++
+ /// The last buffer actually put on the layer, with the geometry it went out
+ /// with. A commit for an inode that is not registered re-publishes this rather
+ /// than leaving the layer empty: SurfaceFlinger compositing nothing drops the
+@@ -3254,6 +3266,148 @@ impl AscState {
+         }
+     }
+ 
++    /// One frame copied out of the layer's current buffer, cropped to the
++    /// source rectangle the layer was showing (the game area). Pixels are
++    /// Android `ARGB_8888` ints (`0xFFRRGGBB`).
++    pub fn grab_last_frame(&mut self) -> Option<GrabbedFrame> {
++        let lp = self.last_publish?;
++        let buf = {
++            let pool = self.pool.lock(Role::Serve);
++            pool.get(lp.ino)
++        }
++        .or_else(|| self.foreign.get(&lp.ino).and_then(ForeignSlot::buf))?;
++        // SAFETY: `buf.ahb` is the pool's live reference; acquire adds one for
++        // this copy so the scan-out thread cannot release it while locked.
++        unsafe { ffi::AHardwareBuffer_acquire(buf.ahb) };
++        let result = Self::copy_last_buffer(buf.ahb, buf.stride, lp.src);
++        // SAFETY: release the extra reference acquired above.
++        unsafe { ffi::AHardwareBuffer_release(buf.ahb) };
++        match &result {
++            Some(frame) => log_always!(
++                "{}",
++                format_args!(
++                    "gndrm-daemon: layer grab ino={} buffer={}x{} src=({},{})-({},{}) -> {}x{}",
++                    lp.ino,
++                    frame.buffer_width,
++                    frame.buffer_height,
++                    frame.src.0,
++                    frame.src.1,
++                    frame.src.2,
++                    frame.src.3,
++                    frame.width,
++                    frame.height
++                )
++            ),
++            None => log_always!(
++                "{}",
++                format_args!(
++                    "gndrm-daemon: layer grab FAILED ino={} (buffer could not be locked)",
++                    lp.ino
++                )
++            ),
++        }
++        result
++    }
++
++    /// Copy the locked AHB once into ARGB_8888 ints cropped to `src` (buffer
++    /// pixels). Called with the presenter lock held, so the published buffer
++    /// cannot be replaced underneath this read.
++    fn copy_last_buffer(
++        ahb: *mut ffi::AHardwareBuffer,
++        stride_bytes: u32,
++        src: ffi::ARect,
++    ) -> Option<GrabbedFrame> {
++        let mut desc = ffi::AHardwareBufferDesc::default();
++        // SAFETY: `ahb` is a live buffer acquired by the caller.
++        unsafe { ffi::AHardwareBuffer_describe(ahb, &mut desc) };
++        let buf_w = desc.width as i32;
++        let buf_h = desc.height as i32;
++        if buf_w <= 0 || buf_h <= 0 {
++            return None;
++        }
++        let row_bytes = (stride_bytes as usize)
++            .max((desc.stride as usize).saturating_mul(4))
++            .max(buf_w as usize * 4);
++        let mut left = src.left.clamp(0, buf_w);
++        let mut top = src.top.clamp(0, buf_h);
++        let mut right = src.right.clamp(0, buf_w);
++        let mut bottom = src.bottom.clamp(0, buf_h);
++        if right <= left || bottom <= top {
++            left = 0;
++            top = 0;
++            right = buf_w;
++            bottom = buf_h;
++        }
++        let width = right - left;
++        let height = bottom - top;
++        let pixels_len = (width as usize).checked_mul(height as usize)?;
++        if pixels_len == 0 || pixels_len > 16 * 1024 * 1024 {
++            return None;
++        }
++        let mut base: *mut c_void = ptr::null_mut();
++        // SAFETY: `ahb` is a live buffer acquired by the caller; the lock maps
++        // pixels read-only until the matching unlock below.
++        let rc = unsafe {
++            ffi::AHardwareBuffer_lock(
++                ahb,
++                ffi::AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
++                -1,
++                ptr::null(),
++                &mut base,
++            )
++        };
++        if rc != 0 || base.is_null() {
++            log_always!(
++                "{}",
++                format_args!("gndrm-daemon: layer grab AHardwareBuffer_lock failed (rc={rc})")
++            );
++            return None;
++        }
++        let ten_bit = desc.format == ffi::AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
++        let (r_off, b_off) = match gndrm_daemon::scanout_layout() {
++            ScanoutLayout::Rgba8888 => (0usize, 2usize),
++            ScanoutLayout::Bgra8888 => (2usize, 0usize),
++        };
++        let mut pixels: Vec<i32> = Vec::with_capacity(pixels_len);
++        let base_u8 = base.cast::<u8>();
++        // SAFETY: the lock maps `row_bytes * buf_h` readable bytes; every index
++        // below stays inside the clamped source rectangle, and `base` is not
++        // read after the unlock.
++        unsafe {
++            for y in top..bottom {
++                let row = base_u8.add(y as usize * row_bytes);
++                for x in left..right {
++                    let px = row.add(x as usize * 4);
++                    let (r, g, b): (u32, u32, u32) = if ten_bit {
++                        let word = px.cast::<u32>().read_unaligned();
++                        (
++                            (word & 0x3ff) >> 2,
++                            ((word >> 10) & 0x3ff) >> 2,
++                            ((word >> 20) & 0x3ff) >> 2,
++                        )
++                    } else {
++                        (
++                            u32::from(*px.add(r_off)),
++                            u32::from(*px.add(1)),
++                            u32::from(*px.add(b_off)),
++                        )
++                    };
++                    pixels.push((0xff00_0000u32 | (r << 16) | (g << 8) | b) as i32);
++                }
++            }
++        }
++        // SAFETY: `ahb` is locked by this call and nothing reads `base` after.
++        unsafe { ffi::AHardwareBuffer_unlock(ahb, ptr::null_mut()) };
++        Some(GrabbedFrame {
++            pixels,
++            width,
++            height,
++            buffer_width: buf_w,
++            buffer_height: buf_h,
++            src: (left, top, right, bottom),
++        })
++    }
++
+     /// Put the last published buffer back on the layer.
+     ///
+     /// A `SurfaceControl` layer with no buffer set composites nothing, so any
+diff --git a/modules/gndrm-android/src/lib.rs b/modules/gndrm-android/src/lib.rs
+index f360bb6..83860db 100644
+--- a/modules/gndrm-android/src/lib.rs
++++ b/modules/gndrm-android/src/lib.rs
+@@ -62,8 +62,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+ use std::thread;
+ use std::time::Duration;
+ 
+-use jni::objects::{GlobalRef, JClass, JObject, JStaticMethodID, JString};
+-use jni::sys::{jboolean, jfloat, jint, jstring};
++use jni::objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString};
++use jni::sys::{jboolean, jfloat, jint, jintArray, jstring};
+ use jni::{JNIEnv, JavaVM};
+ use jni::signature::{Primitive, ReturnType};
+ 
+@@ -1449,6 +1449,62 @@ pub extern "system" fn Java_app_gamenative_display_GameNativeDrm_nativeScanoutLa
+     .unwrap_or(std::ptr::null_mut())
+ }
+ 
++/// `GameNativeDrm.nativeGrabLayer(info)` — copy the frame currently on the
++/// daemon's SurfaceControl layer once for Read Screen on Gamescope. The copy is
++/// cropped to the source rect the layer is showing (the game area) and returned
++/// as Android `ARGB_8888` ints, or null when no session/frame/buffer is
++/// available. Never asks gamescope to do anything, so it cannot take the
++/// container down. `info` receives `[width, height, bufferWidth, bufferHeight,
++/// srcLeft, srcTop, srcRight, srcBottom]`.
++#[no_mangle]
++pub extern "system" fn Java_app_gamenative_display_GameNativeDrm_nativeGrabLayer(
++    env: JNIEnv,
++    _class: JClass,
++    info: JIntArray,
++) -> jintArray {
++    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        let asc = match RUNTIME.lock() {
++            Ok(rt) => rt.as_ref().and_then(|rt| rt.asc.upgrade()),
++            Err(_) => None,
++        };
++        let Some(asc) = asc else {
++            return std::ptr::null_mut();
++        };
++        let frame = {
++            let mut state = match asc.lock() {
++                Ok(s) => s,
++                Err(e) => e.into_inner(),
++            };
++            state.grab_last_frame()
++        };
++        let Some(frame) = frame else {
++            return std::ptr::null_mut();
++        };
++        let fields: [jint; 8] = [
++            frame.width,
++            frame.height,
++            frame.buffer_width,
++            frame.buffer_height,
++            frame.src.0,
++            frame.src.1,
++            frame.src.2,
++            frame.src.3,
++        ];
++        if env.set_int_array_region(&info, 0, &fields).is_err() {
++            return std::ptr::null_mut();
++        }
++        let pixels = match env.new_int_array(frame.pixels.len() as jint) {
++            Ok(a) => a,
++            Err(_) => return std::ptr::null_mut(),
++        };
++        if env.set_int_array_region(&pixels, 0, &frame.pixels).is_err() {
++            return std::ptr::null_mut();
++        }
++        pixels.into_raw()
++    }))
++    .unwrap_or(std::ptr::null_mut())
++}
++
+ /// `GameNativeDrm.nativeStop`.
+ #[no_mangle]
+ pub extern "system" fn Java_app_gamenative_display_GameNativeDrm_nativeStop(
+diff --git a/tools/exports/libgamenative_drm.map b/tools/exports/libgamenative_drm.map
+index 3b79685..f49df9e 100644
+--- a/tools/exports/libgamenative_drm.map
++++ b/tools/exports/libgamenative_drm.map
+@@ -26,6 +26,7 @@
+     Java_app_gamenative_display_GameNativeDrm_nativeSetScanoutGeometry;
+     Java_app_gamenative_display_GameNativeDrm_nativeSetLsfgConfig;
+     Java_app_gamenative_display_GameNativeDrm_nativeStart;
++    Java_app_gamenative_display_GameNativeDrm_nativeGrabLayer;
+     Java_app_gamenative_display_GameNativeDrm_nativeStop;
+   local: *;
+ };
