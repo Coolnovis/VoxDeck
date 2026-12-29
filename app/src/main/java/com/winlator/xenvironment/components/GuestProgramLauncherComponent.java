@@ -406,4 +406,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
     public String execShellCommand(String command, boolean includeStderr){
         return "";
     }
+
+    public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return new ProcessHelper.ExecResult(0, execShellCommand(command, includeStderr));
+    }
 }

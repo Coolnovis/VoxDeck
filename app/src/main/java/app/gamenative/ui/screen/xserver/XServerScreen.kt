@@ -4455,16 +4455,22 @@ private fun armWineAccessLauncher(
     imageFs: ImageFs,
     launcher: GuestProgramLauncherComponent,
     session: Int,
+    speechEnv: Map<String, String>,
 ) {
     val injector = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector
     injector.armSessionWineAccess(
         enabled = app.gamenative.accessibility.speech.WineAccessGate.isEnabled(container),
         displayServer = displayServer.name,
         winePrefix = File(imageFs.wineprefix),
+        speechEnv = speechEnv,
         addOnGuestStarted = { listener -> launcher.addOnGuestStarted(listener) },
         sessionActive = { session == guestSession.get() },
         isWineServerRunning = { ProcessHelper.isWineServerRunning() },
-        execShell = { command -> launcher.execShellCommand(command) },
+        execShell = { command, launchEnv ->
+            val extra = EnvVars().apply { for ((name, value) in launchEnv) put(name, value) }
+            val result = launcher.execShellCommandResult(command, true, extra, null)
+            app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WineAccessExecResult(result.exitCode, result.output)
+        },
     )
 }
 
@@ -5174,7 +5180,14 @@ private fun setupXEnvironment(
     if (sessionDisplay == SessionDisplay.GAMESCOPE) {
         armGamescopeWindowHelper(context, guestProgramLauncherComponent)
     }
-    armWineAccessLauncher(container!!, sessionDisplay, imageFs, guestProgramLauncherComponent, session)
+    armWineAccessLauncher(
+        container!!,
+        sessionDisplay,
+        imageFs,
+        guestProgramLauncherComponent,
+        session,
+        app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.speechEnvironment(envVars),
+    )
 
     environment.addComponent(WineRequestComponent())
 

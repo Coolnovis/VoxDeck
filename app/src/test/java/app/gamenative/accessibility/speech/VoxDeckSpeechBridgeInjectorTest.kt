@@ -1,6 +1,7 @@
 package app.gamenative.accessibility.speech
 
 import app.gamenative.accessibility.agm.AudiogameSetupRunner
+import com.winlator.core.envvars.EnvVars
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
@@ -11,6 +12,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoxDeckSpeechBridgeInjectorTest {
+
+    private val readyBridge = VoxDeckSpeechBridgeInjector.WineAccessBridge(4567, "live-token")
+    private val readyDiagnostics = VoxDeckSpeechBridgeServer.BridgeDiagnostics(
+        listening = true,
+        port = 4567,
+        receivedMessages = 2,
+        wineAccessMessages = 1,
+    )
 
     @Test
     fun defaultKeepsNvda() {
@@ -31,6 +40,12 @@ class VoxDeckSpeechBridgeInjectorTest {
         exe.parentFile?.mkdirs()
         exe.writeText("exe")
         return prefix
+    }
+
+    private fun EnvVars.speech(): EnvVars = apply {
+        put("VOXDECK_SPEECH_PORT", "3458")
+        put("VOXDECK_SPEECH_TOKEN", "game-token")
+        put("WINEDLLOVERRIDES", "foo=n,b;sapi=n,b")
     }
 
     @Test
@@ -57,6 +72,37 @@ class VoxDeckSpeechBridgeInjectorTest {
     }
 
     @Test
+    fun `speech environment keeps the game speech variables and SAPI override`() {
+        val gameEnv = EnvVars().speech().apply {
+            put("PATH", "/wine/bin")
+            put("WINEPREFIX", "/prefix")
+        }
+        assertEquals(
+            mapOf(
+                "VOXDECK_SPEECH_PORT" to "3458",
+                "VOXDECK_SPEECH_TOKEN" to "game-token",
+                "WINEDLLOVERRIDES" to "foo=n,b;sapi=n,b",
+            ),
+            VoxDeckSpeechBridgeInjector.speechEnvironment(gameEnv),
+        )
+    }
+
+    @Test
+    fun `launch environment uses the live bridge port and token`() {
+        val launchEnv = VoxDeckSpeechBridgeInjector.buildWineAccessLaunchEnv(
+            speechEnv = mapOf(
+                "VOXDECK_SPEECH_PORT" to "3458",
+                "VOXDECK_SPEECH_TOKEN" to "stale-token",
+                "WINEDLLOVERRIDES" to "sapi=n,b",
+            ),
+            bridge = readyBridge,
+        )
+        assertEquals("4567", launchEnv["VOXDECK_SPEECH_PORT"])
+        assertEquals("live-token", launchEnv["VOXDECK_SPEECH_TOKEN"])
+        assertEquals("sapi=n,b", launchEnv["WINEDLLOVERRIDES"])
+    }
+
+    @Test
     fun `schedule does not spawn when Wine Access files are missing`() {
         val emptyPrefix = Files.createTempDirectory("voxdeck-wine-access-missing").toFile()
         try {
@@ -65,8 +111,10 @@ class VoxDeckSpeechBridgeInjectorTest {
                 winePrefix = emptyPrefix,
                 sessionActive = { true },
                 isWineServerRunning = { true },
-                execShell = {},
-                spawn = { _, _ -> spawned = true },
+                execShell = { _, _ ->
+                    spawned = true
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
             )
             assertFalse(scheduled)
             assertFalse(spawned)
@@ -76,17 +124,28 @@ class VoxDeckSpeechBridgeInjectorTest {
     }
 
     @Test
-    fun `schedule returns before the game and starts Wine Access once after the server is up`() {
+    fun `schedule returns before the game and passes the speech environment to Wine Access`() {
         val prefix = prefixWithWineAccess()
         try {
             var spawnName: String? = null
             var background: (() -> Unit)? = null
-            val executed = mutableListOf<String>()
+            val executed = mutableListOf<Pair<String, Map<String, String>>>()
+            var readyChecks = 0
             val scheduled = VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
                 winePrefix = prefix,
                 sessionActive = { true },
                 isWineServerRunning = { true },
-                execShell = { command -> executed.add(command) },
+                speechEnv = EnvVars().speech().let(VoxDeckSpeechBridgeInjector::speechEnvironment),
+                execShell = { command, env ->
+                    executed.add(command to env)
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = {
+                    readyChecks++
+                    it == readyBridge.port
+                },
+                bridgeDiagnostics = { readyDiagnostics },
                 spawn = { name, body ->
                     spawnName = name
                     background = body
@@ -101,10 +160,119 @@ class VoxDeckSpeechBridgeInjectorTest {
             assertTrue("launch must not block before the background work runs", executed.isEmpty())
 
             background!!.invoke()
+            assertEquals(1, readyChecks)
+            assertEquals(1, executed.size)
             assertEquals(
-                listOf("wine C:\\voxdeck\\wine-access\\android-wine-access.exe"),
-                executed,
+                "wine C:\\voxdeck\\wine-access\\android-wine-access.exe",
+                executed.single().first,
             )
+            val env = executed.single().second
+            assertEquals("4567", env["VOXDECK_SPEECH_PORT"])
+            assertEquals("live-token", env["VOXDECK_SPEECH_TOKEN"])
+            assertEquals("foo=n,b;sapi=n,b", env["WINEDLLOVERRIDES"])
+
+            val diagnostic = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(diagnostic.contains("exit_code=0"))
+            assertTrue(diagnostic.contains("bridge_ready=true"))
+            assertTrue(diagnostic.contains("bridge_wine_access_messages=1"))
+            assertFalse("diagnostic must not write the speech token", diagnostic.contains("live-token"))
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `schedule waits until the bridge server is ready before starting Wine Access`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            var now = 0L
+            var ready = false
+            var launchedAt = -1L
+            val started = mutableListOf<String>()
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                speechEnv = mapOf("VOXDECK_SPEECH_PORT" to "3458"),
+                execShell = { command, _ ->
+                    launchedAt = now
+                    started.add(command)
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { ready },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = { delay ->
+                    now += delay
+                    if (now >= 300L) ready = true
+                },
+                elapsedMs = { now },
+                settleDelayMs = 100L,
+                bridgeTimeoutMs = 2_000L,
+            )
+            assertTrue("expected bridge readiness to be awaited", launchedAt >= 300L)
+            assertEquals(listOf("wine C:\\voxdeck\\wine-access\\android-wine-access.exe"), started)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `schedule does not launch when the bridge never becomes ready`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            var now = 0L
+            var started = false
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                execShell = { _, _ ->
+                    started = true
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { false },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = { now += it },
+                elapsedMs = { now },
+                settleDelayMs = 0L,
+                bridgeTimeoutMs = 500L,
+            )
+            assertFalse("Wine Access must not start without a listening bridge", started)
+            val diagnostic = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(diagnostic.contains("status=failed"))
+            assertTrue(diagnostic.contains("speech bridge not listening on 127.0.0.1:4567"))
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `diagnostic records a non-zero exit code and error output`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                execShell = { _, _ ->
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(193, "menu DLL load failed")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = {},
+                elapsedMs = { 0L },
+                settleDelayMs = 0L,
+            )
+            val diagnostic = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(diagnostic.contains("status=failed"))
+            assertTrue(diagnostic.contains("exit_code=193"))
+            assertTrue(diagnostic.contains("output=menu DLL load failed"))
         } finally {
             prefix.deleteRecursively()
         }
@@ -124,7 +292,13 @@ class VoxDeckSpeechBridgeInjectorTest {
                     polled++
                     false
                 },
-                execShell = { executed = true },
+                execShell = { _, _ ->
+                    executed = true
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
                 spawn = { _, body -> body() },
                 sleepMs = { now += 100L },
                 elapsedMs = { now },
@@ -141,7 +315,13 @@ class VoxDeckSpeechBridgeInjectorTest {
                     false
                 },
                 isWineServerRunning = { false },
-                execShell = { executed = true },
+                execShell = { _, _ ->
+                    executed = true
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
                 spawn = { _, body -> body() },
                 sleepMs = {},
                 elapsedMs = { 0L },
@@ -166,10 +346,17 @@ class VoxDeckSpeechBridgeInjectorTest {
                     enabled = enabled,
                     displayServer = display,
                     winePrefix = prefix,
+                    speechEnv = emptyMap(),
                     addOnGuestStarted = { listenerRegistered = true },
                     sessionActive = { true },
                     isWineServerRunning = { true },
-                    execShell = { executed = true },
+                    execShell = { _, _ ->
+                        executed = true
+                        VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                    },
+                    resolveBridge = { readyBridge },
+                    isBridgeReady = { true },
+                    bridgeDiagnostics = { readyDiagnostics },
                     spawn = { _, body -> body() },
                     sleepMs = {},
                     elapsedMs = { 0L },
@@ -192,16 +379,23 @@ class VoxDeckSpeechBridgeInjectorTest {
             assertTrue(AudiogameSetupRunner.shouldFallbackToInteractiveInstall(silent, "", markerExists = true))
             var listener: Runnable? = null
             for (display in listOf("X11", "GAMESCOPE")) {
-                val executed = mutableListOf<String>()
+                val executed = mutableListOf<Pair<String, Map<String, String>>>()
                 listener = null
                 val armed = VoxDeckSpeechBridgeInjector.armSessionWineAccess(
                     enabled = WineAccessGate.isEnabled("true"),
                     displayServer = display,
                     winePrefix = prefix,
+                    speechEnv = EnvVars().speech().let(VoxDeckSpeechBridgeInjector::speechEnvironment),
                     addOnGuestStarted = { listener = it },
                     sessionActive = { true },
                     isWineServerRunning = { true },
-                    execShell = { command -> executed.add(command) },
+                    execShell = { command, env ->
+                        executed.add(command to env)
+                        VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                    },
+                    resolveBridge = { readyBridge },
+                    isBridgeReady = { true },
+                    bridgeDiagnostics = { readyDiagnostics },
                     spawn = { _, body -> body() },
                     sleepMs = {},
                     elapsedMs = { 0L },
@@ -209,10 +403,14 @@ class VoxDeckSpeechBridgeInjectorTest {
                 )
                 assertTrue("$display must arm Wine Access when the switch is on", armed)
                 listener!!.run()
+                assertEquals(1, executed.size)
                 assertEquals(
-                    listOf("wine C:\\voxdeck\\wine-access\\android-wine-access.exe"),
-                    executed,
+                    "wine C:\\voxdeck\\wine-access\\android-wine-access.exe",
+                    executed.single().first,
                 )
+                assertEquals("4567", executed.single().second["VOXDECK_SPEECH_PORT"])
+                assertEquals("live-token", executed.single().second["VOXDECK_SPEECH_TOKEN"])
+                assertEquals("foo=n,b;sapi=n,b", executed.single().second["WINEDLLOVERRIDES"])
             }
         } finally {
             prefix.deleteRecursively()
@@ -229,7 +427,13 @@ class VoxDeckSpeechBridgeInjectorTest {
                 winePrefix = prefix,
                 sessionActive = { true },
                 isWineServerRunning = { false },
-                execShell = { executed = true },
+                execShell = { _, _ ->
+                    executed = true
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, "")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
                 spawn = { _, body -> body() },
                 sleepMs = { now += 250_000L },
                 elapsedMs = { now },

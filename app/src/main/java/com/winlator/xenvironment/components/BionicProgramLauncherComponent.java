@@ -1113,10 +1113,14 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
     }
 
     public String execShellCommand(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResult(command, includeStderr, extraEnv, unsetEnv).output;
+    }
+
+    public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
         Context context = environment.getContext();
         ImageFs imageFs = ImageFs.find(context);
         EnvVars envVars = buildShellEnvVars(extraEnv, unsetEnv);
-        if (envVars == null) return "";
+        if (envVars == null) return new ProcessHelper.ExecResult(-1, "");
         String winePath = imageFs.getWinePath() + "/bin";
         String emulator = container.getEmulator();
 
@@ -1129,8 +1133,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         }
 
         Log.d("BionicProgramLauncherComponent", "Shell command is " + finalCommand);
-        return ProcessHelper.execWithOutput(finalCommand, envVars.toStringArray(),
-                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr);
+        return ProcessHelper.execWithOutputResult(finalCommand, envVars.toStringArray(),
+                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr, -1);
     }
 
     public EnvVars buildShellEnvVars(EnvVars extraEnv, String[] unsetEnv) {

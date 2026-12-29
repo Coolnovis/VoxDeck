@@ -3,6 +3,7 @@ package app.gamenative.accessibility.speech
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
@@ -10,6 +11,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import timber.log.Timber
 
@@ -123,6 +125,44 @@ object VoxDeckSpeechBridgeServer {
     var sessionToken: String = ""
         private set
 
+    private val receivedClientMessages = AtomicInteger(0)
+    private val wineAccessClientMessages = AtomicInteger(0)
+
+    internal data class BridgeDiagnostics(
+        val listening: Boolean,
+        val port: Int,
+        val receivedMessages: Int,
+        val wineAccessMessages: Int,
+    )
+
+    internal fun diagnostics(): BridgeDiagnostics = BridgeDiagnostics(
+        listening = isListening(),
+        port = activePort,
+        receivedMessages = receivedClientMessages.get(),
+        wineAccessMessages = wineAccessClientMessages.get(),
+    )
+
+    private fun isListening(): Boolean {
+        val socket = serverSocket ?: return false
+        return running.get() && !socket.isClosed
+    }
+
+    /**
+     * True only when the bridge is still bound to [port] and accepts a localhost TCP connection.
+     * The probe closes at once and does not count as a speech client.
+     */
+    fun isReadyOn(port: Int): Boolean {
+        if (port <= 0 || activePort != port || !isListening()) return false
+        return try {
+            Socket().use { probe ->
+                probe.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 250)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @Synchronized
     fun start(): Int {
         if (running.get() && serverSocket != null && serverSocket?.isClosed == false) {
@@ -140,6 +180,8 @@ object VoxDeckSpeechBridgeServer {
         serverSocket = socket
         activePort = socket.localPort
         running.set(true)
+        receivedClientMessages.set(0)
+        wineAccessClientMessages.set(0)
 
         val queue = VoxDeckSpeechDispatchQueue()
         dispatchQueue = queue
@@ -260,6 +302,11 @@ object VoxDeckSpeechBridgeServer {
         } catch (e: Exception) {
             Timber.d(e, "[VoxDeckBridge] Ignoring malformed JSON line")
             return false
+        }
+
+        receivedClientMessages.incrementAndGet()
+        if (json.optString("source", "") == "wine-access") {
+            wineAccessClientMessages.incrementAndGet()
         }
 
         if (expectedToken.isNotEmpty()) {

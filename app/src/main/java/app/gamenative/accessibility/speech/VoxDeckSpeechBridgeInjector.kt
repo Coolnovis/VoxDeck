@@ -24,7 +24,11 @@ object VoxDeckSpeechBridgeInjector {
     private const val WINE_ACCESS_ASSET_ROOT = "voxdeck/wine-access"
     private const val WINE_ACCESS_REL_DIR = "drive_c/voxdeck/wine-access"
     private const val WINE_ACCESS_WIN_PATH = "C:\\voxdeck\\wine-access\\android-wine-access.exe"
+    private const val WINE_ACCESS_DIAGNOSTIC_REL_PATH = "drive_c/voxdeck/wine-access/startup.log"
     private const val RUN_REG_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+    internal data class WineAccessExecResult(val exitCode: Int, val output: String)
+    internal data class WineAccessBridge(val port: Int, val token: String)
 
     private val WINE_ACCESS_FILES = listOf(
         "android-wine-access.exe",
@@ -98,6 +102,58 @@ object VoxDeckSpeechBridgeInjector {
         return "wine $WINE_ACCESS_WIN_PATH"
     }
 
+    /** The exact speech variables that prepareForWineLaunch() put on the game environment. */
+    internal fun speechEnvironment(envVars: EnvVars?): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        if (envVars == null) return result
+        val port = envVars.get("VOXDECK_SPEECH_PORT").trim()
+        if (port.isNotEmpty()) result["VOXDECK_SPEECH_PORT"] = port
+        val token = envVars.get("VOXDECK_SPEECH_TOKEN").trim()
+        if (token.isNotEmpty()) result["VOXDECK_SPEECH_TOKEN"] = token
+        val overrides = envVars.get("WINEDLLOVERRIDES")
+        if (overrides.isNotEmpty()) result["WINEDLLOVERRIDES"] = overrides
+        return result
+    }
+
+    /** Uses the live bridge port and token, never a stale copy from the game environment. */
+    internal fun buildWineAccessLaunchEnv(
+        speechEnv: Map<String, String>,
+        bridge: WineAccessBridge,
+    ): Map<String, String> {
+        val result = LinkedHashMap(speechEnv)
+        result["VOXDECK_SPEECH_PORT"] = bridge.port.toString()
+        if (bridge.token.isNotEmpty()) {
+            result["VOXDECK_SPEECH_TOKEN"] = bridge.token
+        } else {
+            result.remove("VOXDECK_SPEECH_TOKEN")
+        }
+        return result
+    }
+
+    internal fun wineAccessDiagnosticFile(winePrefix: File): File =
+        File(winePrefix, WINE_ACCESS_DIAGNOSTIC_REL_PATH)
+
+    private fun diagnosticText(lines: List<String>): String =
+        buildString { for (line in lines) append(line).append('\n') }
+
+    private fun envSummary(env: Map<String, String>): String {
+        val parts = mutableListOf<String>()
+        val port = env["VOXDECK_SPEECH_PORT"]
+        parts.add("VOXDECK_SPEECH_PORT=" + (port ?: "missing"))
+        parts.add("VOXDECK_SPEECH_TOKEN=" + if (env["VOXDECK_SPEECH_TOKEN"].isNullOrEmpty()) "missing" else "present")
+        val overrides = env["WINEDLLOVERRIDES"]
+        if (!overrides.isNullOrEmpty()) parts.add("WINEDLLOVERRIDES=$overrides")
+        return parts.joinToString(",")
+    }
+
+    private fun writeWineAccessDiagnostic(winePrefix: File, lines: List<String>) {
+        runCatching {
+            val file = wineAccessDiagnosticFile(winePrefix)
+            file.parentFile?.mkdirs()
+            file.writeText(diagnosticText(lines))
+        }.onFailure { Timber.w(it, "[VoxDeckBridge] Could not write Wine Access diagnostic") }
+    }
+
     /**
      * Arms the explicit Wine Access start for one session when the per-container switch is on.
      * Runs for X11 and Gamescope. Returns false without registering a listener when the switch is
@@ -108,10 +164,19 @@ object VoxDeckSpeechBridgeInjector {
         enabled: Boolean,
         displayServer: String,
         winePrefix: File,
+        speechEnv: Map<String, String> = emptyMap(),
         addOnGuestStarted: (Runnable) -> Unit,
         sessionActive: () -> Boolean,
         isWineServerRunning: () -> Boolean,
-        execShell: (String) -> Unit,
+        execShell: (String, Map<String, String>) -> WineAccessExecResult,
+        resolveBridge: () -> WineAccessBridge = {
+            val port = VoxDeckSpeechBridgeServer.start()
+            WineAccessBridge(port, VoxDeckSpeechBridgeServer.sessionToken)
+        },
+        isBridgeReady: (Int) -> Boolean = { VoxDeckSpeechBridgeServer.isReadyOn(it) },
+        bridgeDiagnostics: () -> VoxDeckSpeechBridgeServer.BridgeDiagnostics = {
+            VoxDeckSpeechBridgeServer.diagnostics()
+        },
         spawn: (String, () -> Unit) -> Unit = { name, body ->
             Thread(body, name).apply { isDaemon = true }.start()
         },
@@ -119,6 +184,7 @@ object VoxDeckSpeechBridgeInjector {
         elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
         serverTimeoutMs: Long = 120_000L,
         settleDelayMs: Long = 300L,
+        bridgeTimeoutMs: Long = 10_000L,
     ): Boolean {
         if (!enabled) {
             Timber.i("[VoxDeckBridge] Use Wine Access is off; skipping Wine Access launch (%s)", displayServer)
@@ -135,12 +201,17 @@ object VoxDeckSpeechBridgeInjector {
                 winePrefix = winePrefix,
                 sessionActive = { sessionActive() && launch == launches.get() },
                 isWineServerRunning = isWineServerRunning,
+                speechEnv = speechEnv,
                 execShell = execShell,
+                resolveBridge = resolveBridge,
+                isBridgeReady = isBridgeReady,
+                bridgeDiagnostics = bridgeDiagnostics,
                 spawn = spawn,
                 sleepMs = sleepMs,
                 elapsedMs = elapsedMs,
                 serverTimeoutMs = serverTimeoutMs,
                 settleDelayMs = settleDelayMs,
+                bridgeTimeoutMs = bridgeTimeoutMs,
             )
         })
         return true
@@ -148,14 +219,24 @@ object VoxDeckSpeechBridgeInjector {
 
     /**
      * Schedules the explicit Wine Access start on a background thread once the guest's Wine
-     * server is up. Returns false when Wine Access is not staged. [spawn] defaults to starting a
-     * daemon thread, so the game launch never waits for the bridge.
+     * server and the speech bridge are ready. [execShell] receives the command and the explicit
+     * launch environment, and returns the process exit code and output. [spawn] defaults to
+     * starting a daemon thread, so the game launch never waits for the bridge.
      */
     internal fun scheduleWineAccessLaunch(
         winePrefix: File,
         sessionActive: () -> Boolean,
         isWineServerRunning: () -> Boolean,
-        execShell: (String) -> Unit,
+        execShell: (String, Map<String, String>) -> WineAccessExecResult,
+        speechEnv: Map<String, String> = emptyMap(),
+        resolveBridge: () -> WineAccessBridge = {
+            val port = VoxDeckSpeechBridgeServer.start()
+            WineAccessBridge(port, VoxDeckSpeechBridgeServer.sessionToken)
+        },
+        isBridgeReady: (Int) -> Boolean = { VoxDeckSpeechBridgeServer.isReadyOn(it) },
+        bridgeDiagnostics: () -> VoxDeckSpeechBridgeServer.BridgeDiagnostics = {
+            VoxDeckSpeechBridgeServer.diagnostics()
+        },
         spawn: (String, () -> Unit) -> Unit = { name, body ->
             Thread(body, name).apply { isDaemon = true }.start()
         },
@@ -163,25 +244,91 @@ object VoxDeckSpeechBridgeInjector {
         elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
         serverTimeoutMs: Long = 120_000L,
         settleDelayMs: Long = 300L,
+        bridgeTimeoutMs: Long = 10_000L,
     ): Boolean {
         val command = wineAccessLaunchCommand(winePrefix) ?: return false
         spawn("wine-access-launch") {
             runCatching {
+                writeWineAccessDiagnostic(winePrefix, listOf(
+                    "status=waiting_for_wineserver",
+                    "command=$command",
+                ))
                 val deadline = elapsedMs() + serverTimeoutMs
                 while (!isWineServerRunning()) {
                     if (!sessionActive()) return@runCatching
                     if (elapsedMs() > deadline) {
-                        Timber.w("[VoxDeckBridge] Wine Access not started: the guest's wineserver did not come up")
+                        val message = "the guest's wineserver did not come up"
+                        writeWineAccessDiagnostic(winePrefix, listOf(
+                            "status=failed",
+                            "command=$command",
+                            "error=$message",
+                        ))
+                        Timber.w("[VoxDeckBridge] Wine Access not started: %s", message)
                         return@runCatching
                     }
                     sleepMs(250L)
                 }
                 if (settleDelayMs > 0) sleepMs(settleDelayMs)
                 if (!sessionActive() || !isWineServerRunning()) return@runCatching
-                Timber.i("[VoxDeckBridge] Starting Wine Access: %s", command)
-                execShell(command)
-                Timber.i("[VoxDeckBridge] Wine Access process exited")
-            }.onFailure { Timber.w(it, "[VoxDeckBridge] Wine Access launch failed") }
+
+                val bridge = resolveBridge()
+                val launchEnv = buildWineAccessLaunchEnv(speechEnv, bridge)
+                writeWineAccessDiagnostic(winePrefix, listOf(
+                    "status=waiting_for_bridge",
+                    "command=$command",
+                    "port=${bridge.port}",
+                    "environment=${envSummary(launchEnv)}",
+                ))
+                val bridgeDeadline = elapsedMs() + bridgeTimeoutMs
+                while (!isBridgeReady(bridge.port)) {
+                    if (!sessionActive()) return@runCatching
+                    if (elapsedMs() > bridgeDeadline) {
+                        val message = "speech bridge not listening on 127.0.0.1:${bridge.port}"
+                        writeWineAccessDiagnostic(winePrefix, listOf(
+                            "status=failed",
+                            "command=$command",
+                            "port=${bridge.port}",
+                            "environment=${envSummary(launchEnv)}",
+                            "error=$message",
+                        ))
+                        Timber.w("[VoxDeckBridge] Wine Access not started: %s", message)
+                        return@runCatching
+                    }
+                    sleepMs(100L)
+                }
+                if (!sessionActive() || !isWineServerRunning()) return@runCatching
+
+                writeWineAccessDiagnostic(winePrefix, listOf(
+                    "status=starting",
+                    "command=$command",
+                    "port=${bridge.port}",
+                    "bridge_ready=true",
+                    "environment=${envSummary(launchEnv)}",
+                ))
+                Timber.i("[VoxDeckBridge] Starting Wine Access: %s (port=%d, env=%s)", command, bridge.port, envSummary(launchEnv))
+                val result = execShell(command, launchEnv)
+                val bridgeState = bridgeDiagnostics()
+                writeWineAccessDiagnostic(winePrefix, listOf(
+                    "status=" + if (result.exitCode == 0) "exited" else "failed",
+                    "command=$command",
+                    "port=${bridge.port}",
+                    "bridge_ready=true",
+                    "environment=${envSummary(launchEnv)}",
+                    "exit_code=${result.exitCode}",
+                    "output=${result.output.replace('\r', ' ').replace('\n', ' ').take(2000).ifEmpty { "(none)" }}",
+                    "bridge_listening=${bridgeState.listening}",
+                    "bridge_received_messages=${bridgeState.receivedMessages}",
+                    "bridge_wine_access_messages=${bridgeState.wineAccessMessages}",
+                ))
+                Timber.i("[VoxDeckBridge] Wine Access exited with code %d (bridge messages=%d)", result.exitCode, bridgeState.wineAccessMessages)
+            }.onFailure { error ->
+                writeWineAccessDiagnostic(winePrefix, listOf(
+                    "status=failed",
+                    "command=$command",
+                    "error=${error.javaClass.simpleName}: ${error.message}",
+                ))
+                Timber.w(error, "[VoxDeckBridge] Wine Access launch failed")
+            }
         }
         return true
     }
