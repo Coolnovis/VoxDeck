@@ -134,6 +134,10 @@ jobs:
         PROD_KEY_PASS: ${{ secrets.PROD_KEYSTORE_KEY_PASSWORD }}
         PROD_STORE_PASS: ${{ secrets.PROD_KEYSTORE_STORE_PASSWORD }}
       run: |
+        if [ ! -s app/keystores/keystore ] || [ ! -s app/keystores/prod.keystore ]; then
+          echo "::warning::Signing keystores not configured; APKs keep the build's debug signature."
+          exit 0
+        fi
         BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/34.0.0"
         if [ ! -d "$BUILD_TOOLS_DIR" ]; then
           BUILD_TOOLS_DIR="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
