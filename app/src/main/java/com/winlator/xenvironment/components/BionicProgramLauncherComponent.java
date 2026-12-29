@@ -158,6 +158,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
     // Runs after each guest launch, with the guest's own wine already spawned.
     private Runnable onGuestStarted;
     public void setOnGuestStarted(Runnable r) { this.onGuestStarted = r; }
+    public void addOnGuestStarted(Runnable r) { super.addOnGuestStarted(r); }
+    @Override protected void notifyGuestStarted() { super.notifyGuestStarted(); }
     @Override
     public void start() {
         synchronized (lock) {
@@ -174,6 +176,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             Log.d("BionicProgramLauncherComponent", "Process " + pid + " started");
             SteamService.setKeepAlive(true);
             if (pid != -1 && onGuestStarted != null) onGuestStarted.run();
+            if (pid != -1) notifyGuestStarted();
         }
     }
 

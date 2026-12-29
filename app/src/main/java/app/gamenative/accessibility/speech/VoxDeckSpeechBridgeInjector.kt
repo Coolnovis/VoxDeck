@@ -13,8 +13,9 @@ import timber.log.Timber
  *  2. android-wine-access.exe + 32/64-bit hook DLLs (UIA notifications for Prism mods,
  *     Win32 menus, standard Edit/Scintilla typing, and Win32 control/dialog focus reading)
  *
- * Registers android-wine-access.exe under HKLM\Software\Microsoft\Windows\CurrentVersion\Run
- * so Wine's explorer.exe launches it automatically on every container session.
+ * Also registers android-wine-access.exe under HKLM\Software\Microsoft\Windows\CurrentVersion\Run
+ * for compatibility, but VoxDeck starts it explicitly at container session start: Wine only
+ * processes Run keys during wineboot, and VoxDeck starts games with `wine explorer` directly.
  */
 object VoxDeckSpeechBridgeInjector {
 
@@ -84,6 +85,56 @@ object VoxDeckSpeechBridgeInjector {
             isWin64,
             port,
         )
+    }
+
+    /**
+     * Explicit command to start Wine Access in a container session. Returns null when the staged
+     * executable is missing, so a broken or old prefix never fails the game launch.
+     */
+    internal fun wineAccessLaunchCommand(winePrefix: File): String? {
+        val exe = File(winePrefix, "$WINE_ACCESS_REL_DIR/android-wine-access.exe")
+        if (!exe.isFile) return null
+        return "wine $WINE_ACCESS_WIN_PATH"
+    }
+
+    /**
+     * Schedules the explicit Wine Access start on a background thread once the guest's Wine
+     * server is up. Returns false when Wine Access is not staged. [spawn] defaults to starting a
+     * daemon thread, so the game launch never waits for the bridge.
+     */
+    internal fun scheduleWineAccessLaunch(
+        winePrefix: File,
+        sessionActive: () -> Boolean,
+        isWineServerRunning: () -> Boolean,
+        execShell: (String) -> Unit,
+        spawn: (String, () -> Unit) -> Unit = { name, body ->
+            Thread(body, name).apply { isDaemon = true }.start()
+        },
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+        elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        serverTimeoutMs: Long = 120_000L,
+        settleDelayMs: Long = 300L,
+    ): Boolean {
+        val command = wineAccessLaunchCommand(winePrefix) ?: return false
+        spawn("wine-access-launch") {
+            runCatching {
+                val deadline = elapsedMs() + serverTimeoutMs
+                while (!isWineServerRunning()) {
+                    if (!sessionActive()) return@runCatching
+                    if (elapsedMs() > deadline) {
+                        Timber.w("[VoxDeckBridge] Wine Access not started: the guest's wineserver did not come up")
+                        return@runCatching
+                    }
+                    sleepMs(250L)
+                }
+                if (settleDelayMs > 0) sleepMs(settleDelayMs)
+                if (!sessionActive() || !isWineServerRunning()) return@runCatching
+                Timber.i("[VoxDeckBridge] Starting Wine Access: %s", command)
+                execShell(command)
+                Timber.i("[VoxDeckBridge] Wine Access process exited")
+            }.onFailure { Timber.w(it, "[VoxDeckBridge] Wine Access launch failed") }
+        }
+        return true
     }
 
     private fun registerAutoStartAndSapi(winePrefix: File, isWin64: Boolean) {

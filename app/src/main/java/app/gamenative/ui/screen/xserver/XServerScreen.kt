@@ -4441,6 +4441,36 @@ private fun assignTaskAffinity(
  * would run without the controller shim. It is therefore started after each
  * guest launch, and only once the guest's own wineserver is up.
  */
+/**
+ * Starts Wine Access (the Win32/UIA screen-reader bridge) in every Wine session, for X11 and
+ * Gamescope and for every game source. Wine never processes the HKLM Run key during an
+ * `explorer /desktop` launch, so the bridge is started explicitly here as its own Wine process.
+ * It runs on a background thread after the guest's Wine server is up, so it never blocks the
+ * game. The bridge's own mutex makes a second start harmless, and a missing staged exe is skipped.
+ */
+private fun armWineAccessLauncher(
+    imageFs: ImageFs,
+    launcher: GuestProgramLauncherComponent,
+    session: Int,
+) {
+    val injector = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector
+    val prefix = File(imageFs.wineprefix)
+    if (injector.wineAccessLaunchCommand(prefix) == null) {
+        Timber.i("[VoxDeckBridge] android-wine-access.exe is not staged in %s; skipping Wine Access launch", imageFs.wineprefix)
+        return
+    }
+    val launches = AtomicInteger()
+    launcher.addOnGuestStarted {
+        val launch = launches.incrementAndGet()
+        injector.scheduleWineAccessLaunch(
+            winePrefix = prefix,
+            sessionActive = { session == guestSession.get() && launch == launches.get() },
+            isWineServerRunning = { ProcessHelper.isWineServerRunning() },
+            execShell = { command -> launcher.execShellCommand(command) },
+        )
+    }
+}
+
 private fun armGamescopeWindowHelper(
     context: Context,
     launcher: GuestProgramLauncherComponent,
@@ -5147,6 +5177,7 @@ private fun setupXEnvironment(
     if (sessionDisplay == SessionDisplay.GAMESCOPE) {
         armGamescopeWindowHelper(context, guestProgramLauncherComponent)
     }
+    armWineAccessLauncher(imageFs, guestProgramLauncherComponent, session)
 
     environment.addComponent(WineRequestComponent())
 

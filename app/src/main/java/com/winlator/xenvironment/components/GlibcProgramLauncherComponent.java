@@ -65,6 +65,8 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
 
     private Runnable preUnpack;
     public void setPreUnpack(Runnable r) { this.preUnpack = r; }
+    @Override public void addOnGuestStarted(Runnable r) { super.addOnGuestStarted(r); }
+    @Override protected void notifyGuestStarted() { super.notifyGuestStarted(); }
     @Override
     public void start() {
         Log.d("GlibcProgramLauncherComponent", "Starting...");
@@ -76,6 +78,7 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
             pid = execGuestProgram();
             Log.d("GlibcProgramLauncherComponent", "Process " + pid + " started");
             SteamService.setKeepAlive(true);
+            if (pid != -1) notifyGuestStarted();
         }
     }
 

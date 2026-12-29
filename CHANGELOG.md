@@ -9,3 +9,5 @@
 - The Mali Venus switch in the Graphics tab is now a three-way choice: Auto, On, Off. Auto is the default.
 - The default container config dialog now saves the Mali Venus switch, so new containers and container resets use the chosen state and the spoken launch status matches the route that runs.
 - `mali-venus-pins.yml` now declares `permissions: contents: read`.
+- Wine Access (`android-wine-access.exe`) now starts explicitly in every Wine container session (X11 and Gamescope, including custom games), once the guest Wine server is up. Wine does not process the HKLM `Run` key on an `explorer /desktop` launch, so the bridge never started before. Missing files and an already-running bridge are handled safely.
+- Audiogame Manager installer launches now fall back to the normal installer when a silent install did not install the game, so Wine Access can read and complete the setup wizard. Working silent installs are unchanged.

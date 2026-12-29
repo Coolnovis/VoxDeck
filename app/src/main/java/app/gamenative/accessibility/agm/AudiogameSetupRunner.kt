@@ -14,7 +14,8 @@ import timber.log.Timber
  *    the same file name exists in the game folder), the container is pointed at the game and
  *    the installer's arguments are cleared.
  *  - Otherwise the container runs the staged installer with silent switches, so it installs
- *    without a wizard nobody can see. The next launch then finds the game and starts it.
+ *    without a wizard nobody can see. If that silent run did not install the game, the next
+ *    launch opens the installer normally so Wine Access can read its setup wizard.
  *
  * Containers whose executable the user has pointed somewhere other than the installer are left
  * alone.
@@ -64,8 +65,10 @@ object AudiogameSetupRunner {
             if (current.isNotEmpty() && !pointsAtGame) return null
         } else if (!pointsAtInstaller && !pointsAtGame) return null
 
+        val silentMarker = silentAttemptMarker(gameDir)
         val installed = findInstalledGame(container, gameDir, recipe, installer)
         if (installed != null) {
+            runCatching { silentMarker.delete() }
             // The installer put the game outside the game folder, where its bundled
             // nvdaControllerClient/Tolk DLLs were never swapped for VoxDeck's speech bridge, and
             // a DLL beside the game wins over the bridge in system32. Swap them in its own folder.
@@ -85,6 +88,19 @@ object AudiogameSetupRunner {
             Timber.i("[VoxDeckAGM] No known silent switches for %s; running its installer normally", recipe.id)
             return null
         }
+        // A previous launch already tried these silent switches and the game is still not
+        // installed. Do not retry the failing silent run forever: open the installer normally,
+        // so its setup wizard can be read with Wine Access and completed by the player.
+        if (shouldFallbackToInteractiveInstall(args, container.execArgs, silentMarker.isFile)) {
+            runCatching { silentMarker.writeText("interactive\n") }
+            container.executablePath = inst.name
+            container.execArgs = ""
+            container.saveData()
+            Timber.i("[VoxDeckAGM] Silent install of %s did not finish; opening its installer normally", recipe.id)
+            return "Opening the setup for ${recipe.name}. Complete the setup window, then play " +
+                "${recipe.name} again to start the game."
+        }
+        runCatching { silentMarker.writeText("silent\n") }
         container.executablePath = inst.name
         container.execArgs = args
         container.saveData()
@@ -136,6 +152,24 @@ object AudiogameSetupRunner {
             }
         }
         return dir
+    }
+
+    /** Marker in the game folder: a silent attempt happened, or its wizard was already opened. */
+    internal fun silentAttemptMarker(gameDir: File): File = File(gameDir, ".voxdeck-silent-attempted")
+
+    /**
+     * True when a silent install was already tried for this game and the game is still not
+     * installed. The next launch then runs the installer interactively instead of retrying the
+     * silent switches. Containers saved by the old runner already carry the silent arguments
+     * without a marker, so a matching [currentExecArgs] also counts as a failed silent attempt.
+     */
+    internal fun shouldFallbackToInteractiveInstall(
+        silentArgs: String,
+        currentExecArgs: String,
+        markerExists: Boolean,
+    ): Boolean {
+        if (silentArgs.isBlank()) return false
+        return markerExists || currentExecArgs.trim() == silentArgs.trim()
     }
 
     /**
