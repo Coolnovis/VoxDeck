@@ -1,5 +1,6 @@
 package app.gamenative.accessibility.speech
 
+import app.gamenative.accessibility.agm.AudiogameSetupRunner
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
@@ -148,6 +149,71 @@ class VoxDeckSpeechBridgeInjectorTest {
             )
             assertTrue("expected a session check", sessionChecks > 0)
             assertFalse(executed)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `saved off stops Wine Access completely in X11 and Gamescope`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            val enabled = WineAccessGate.isEnabled("false")
+            for (display in listOf("X11", "GAMESCOPE")) {
+                var listenerRegistered = false
+                var executed = false
+                val armed = VoxDeckSpeechBridgeInjector.armSessionWineAccess(
+                    enabled = enabled,
+                    displayServer = display,
+                    winePrefix = prefix,
+                    addOnGuestStarted = { listenerRegistered = true },
+                    sessionActive = { true },
+                    isWineServerRunning = { true },
+                    execShell = { executed = true },
+                    spawn = { _, body -> body() },
+                    sleepMs = {},
+                    elapsedMs = { 0L },
+                    settleDelayMs = 0L,
+                )
+                assertFalse("$display must not arm Wine Access when the switch is off", armed)
+                assertFalse("$display must not register a launch listener", listenerRegistered)
+                assertFalse("$display must not start Wine Access", executed)
+            }
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `saved on starts Wine Access for an installer fallback`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            val silent = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"
+            assertTrue(AudiogameSetupRunner.shouldFallbackToInteractiveInstall(silent, "", markerExists = true))
+            var listener: Runnable? = null
+            for (display in listOf("X11", "GAMESCOPE")) {
+                val executed = mutableListOf<String>()
+                listener = null
+                val armed = VoxDeckSpeechBridgeInjector.armSessionWineAccess(
+                    enabled = WineAccessGate.isEnabled("true"),
+                    displayServer = display,
+                    winePrefix = prefix,
+                    addOnGuestStarted = { listener = it },
+                    sessionActive = { true },
+                    isWineServerRunning = { true },
+                    execShell = { command -> executed.add(command) },
+                    spawn = { _, body -> body() },
+                    sleepMs = {},
+                    elapsedMs = { 0L },
+                    settleDelayMs = 0L,
+                )
+                assertTrue("$display must arm Wine Access when the switch is on", armed)
+                listener!!.run()
+                assertEquals(
+                    listOf("wine C:\\voxdeck\\wine-access\\android-wine-access.exe"),
+                    executed,
+                )
+            }
         } finally {
             prefix.deleteRecursively()
         }

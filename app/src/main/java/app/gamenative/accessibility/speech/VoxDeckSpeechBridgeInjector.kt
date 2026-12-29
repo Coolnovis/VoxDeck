@@ -5,6 +5,7 @@ import com.winlator.core.WineRegistryEditor
 import com.winlator.core.envvars.EnvVars
 import com.winlator.xenvironment.ImageFs
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import timber.log.Timber
 
 /**
@@ -95,6 +96,54 @@ object VoxDeckSpeechBridgeInjector {
         val exe = File(winePrefix, "$WINE_ACCESS_REL_DIR/android-wine-access.exe")
         if (!exe.isFile) return null
         return "wine $WINE_ACCESS_WIN_PATH"
+    }
+
+    /**
+     * Arms the explicit Wine Access start for one session when the per-container switch is on.
+     * Runs for X11 and Gamescope. Returns false without registering a listener when the switch is
+     * off or the staged exe is missing. A listener starts Wine Access after each guest launch,
+     * cancelling older waits when the next pre-install step or guest starts.
+     */
+    internal fun armSessionWineAccess(
+        enabled: Boolean,
+        displayServer: String,
+        winePrefix: File,
+        addOnGuestStarted: (Runnable) -> Unit,
+        sessionActive: () -> Boolean,
+        isWineServerRunning: () -> Boolean,
+        execShell: (String) -> Unit,
+        spawn: (String, () -> Unit) -> Unit = { name, body ->
+            Thread(body, name).apply { isDaemon = true }.start()
+        },
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+        elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        serverTimeoutMs: Long = 120_000L,
+        settleDelayMs: Long = 300L,
+    ): Boolean {
+        if (!enabled) {
+            Timber.i("[VoxDeckBridge] Use Wine Access is off; skipping Wine Access launch (%s)", displayServer)
+            return false
+        }
+        if (wineAccessLaunchCommand(winePrefix) == null) {
+            Timber.i("[VoxDeckBridge] android-wine-access.exe is not staged in %s; skipping Wine Access launch", winePrefix.absolutePath)
+            return false
+        }
+        val launches = AtomicInteger()
+        addOnGuestStarted(Runnable {
+            val launch = launches.incrementAndGet()
+            scheduleWineAccessLaunch(
+                winePrefix = winePrefix,
+                sessionActive = { sessionActive() && launch == launches.get() },
+                isWineServerRunning = isWineServerRunning,
+                execShell = execShell,
+                spawn = spawn,
+                sleepMs = sleepMs,
+                elapsedMs = elapsedMs,
+                serverTimeoutMs = serverTimeoutMs,
+                settleDelayMs = settleDelayMs,
+            )
+        })
+        return true
     }
 
     /**

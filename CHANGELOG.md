@@ -11,3 +11,4 @@
 - `mali-venus-pins.yml` now declares `permissions: contents: read`.
 - Wine Access (`android-wine-access.exe`) now starts explicitly in every Wine container session (X11 and Gamescope, including custom games), once the guest Wine server is up. Wine does not process the HKLM `Run` key on an `explorer /desktop` launch, so the bridge never started before. Missing files and an already-running bridge are handled safely.
 - Audiogame Manager installer launches now fall back to the normal installer when a silent install did not install the game, so Wine Access can read and complete the setup wizard. Working silent installs are unchanged.
+- Container settings now has a "Use Wine Access" switch next to "Report to games as". It is on by default for every container. Turning it off stops the explicit Wine Access launch in X11, Gamescope and installer setup launches.

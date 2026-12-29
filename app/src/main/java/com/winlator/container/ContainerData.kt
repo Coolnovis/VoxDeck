@@ -114,6 +114,8 @@ data class ContainerData(
     val localSavesOnly: Boolean = false,
     val steamOfflineMode: Boolean = false,
     val loadMods: Boolean = false,
+    /** Start Wine Access in this container's Wine sessions. On by default; the user can turn it off. */
+    val useWineAccess: Boolean = true,
     /** Screen reader name reported to Tolk games. "NVDA" is the default; "SAPI" makes Hearthstone Access send its interrupt. */
     val screenReaderSpoof: String = "NVDA",
     val epicOfflineMode: Boolean = false,
@@ -209,6 +211,7 @@ data class ContainerData(
                     "localSavesOnly" to state.localSavesOnly,
                     "steamOfflineMode" to state.steamOfflineMode,
                     "loadMods" to state.loadMods,
+                    "useWineAccess" to state.useWineAccess,
                     "screenReaderSpoof" to state.screenReaderSpoof,
                     "epicOfflineMode" to state.epicOfflineMode,
                     "useLegacyDRM" to state.useLegacyDRM,
@@ -300,6 +303,7 @@ data class ContainerData(
                     localSavesOnly = (savedMap["localSavesOnly"] as? Boolean) ?: false,
                     steamOfflineMode = (savedMap["steamOfflineMode"] as? Boolean) ?: false,
                     loadMods = (savedMap["loadMods"] as? Boolean) ?: false,
+                    useWineAccess = (savedMap["useWineAccess"] as? Boolean) ?: true,
                     screenReaderSpoof = (savedMap["screenReaderSpoof"] as? String) ?: "NVDA",
                     epicOfflineMode = (savedMap["epicOfflineMode"] as? Boolean) ?: false,
                     useLegacyDRM = (savedMap["useLegacyDRM"] as? Boolean) ?: false,
