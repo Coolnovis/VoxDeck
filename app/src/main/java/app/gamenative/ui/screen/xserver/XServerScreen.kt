@@ -426,6 +426,14 @@ private fun normalizeProcessName(name: String): String {
     return if (lower.endsWith(".exe")) lower.removeSuffix(".exe") else lower
 }
 
+// Wine Access keeps its helper and menu host alive for the whole Wine session. They are
+// session infrastructure like wineserver and explorer, not game processes, so the exit watch
+// must ignore them.
+private val WINE_ACCESS_SESSION_PROCESSES = setOf(
+    normalizeProcessName("android-wine-access.exe"),
+    normalizeProcessName("wine-access-menu-host32.exe"),
+)
+
 internal fun parseScreenSize(screenSize: String): Pair<Int, Int>? {
     val parts = screenSize.lowercase(Locale.getDefault()).split("x")
     if (parts.size != 2) return null
@@ -538,7 +546,26 @@ private fun usesUbisoftStandIn(appDir: File): Boolean =
 private fun buildEssentialProcessAllowlist(realSteam: Boolean): Set<String> {
     val essentialServices = WineUtils.getEssentialServiceNames()
         .map { normalizeProcessName(it) }
-    return (essentialServices + CORE_WINE_PROCESSES + (if (realSteam) REAL_STEAM_PROCESSES else emptySet())).toSet()
+    return (essentialServices + CORE_WINE_PROCESSES + WINE_ACCESS_SESSION_PROCESSES +
+        (if (realSteam) REAL_STEAM_PROCESSES else emptySet())).toSet()
+}
+
+/**
+ * True when the exit watch can end the session: the target game process is gone and no other
+ * process outside session infrastructure remains. A differently named game process started by
+ * a launcher still keeps the session open.
+ */
+internal fun isGameExitComplete(
+    processNames: List<String>,
+    targetExecutable: String,
+    realSteam: Boolean = false,
+): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    val normalized = processNames.map { normalizeProcessName(it) }
+    if (normalized.any { it == target }) return false
+    val allowlist = buildEssentialProcessAllowlist(realSteam)
+    return normalized.none { it !in allowlist }
 }
 
 @Composable
@@ -1138,9 +1165,14 @@ fun XServerScreen(
                     if (snapshot == null) {
                         Timber.w("Exit watch: no process snapshot within ${EXIT_PROCESS_RESPONSE_TIMEOUT_MS}ms")
                     } else {
-                        val nonEssential = snapshot.map { normalizeProcessName(it.name) }.filter { it !in allowlist }
-                        Timber.i("Exit watch: ${snapshot.size} processes, non-essential=$nonEssential")
-                        if (nonEssential.isEmpty()) {
+                        val processNames = snapshot.map { it.name }
+                        val normalized = processNames.map { normalizeProcessName(it) }
+                        val gameRunning = normalized.any { it == targetExecutable }
+                        val nonEssential = normalized.filter { it !in allowlist }
+                        Timber.i(
+                            "Exit watch: ${snapshot.size} processes, target=$targetExecutable running=$gameRunning, non-essential=$nonEssential",
+                        )
+                        if (isGameExitComplete(processNames, targetExecutable, container.isLaunchRealSteam)) {
                             withContext(Dispatchers.Main) {
                                 exit(
                                     winHandler,
