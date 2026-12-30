@@ -78,6 +78,18 @@ class AudiogameCatalogTest {
     }
 
     @Test
+    fun `RS Games recipe uses the portable ZIP and speech patch`() {
+        val raw = File("src/main/assets/voxdeck/agm-catalog.json").readText()
+        val recipe = AudiogameCatalog.parseJson(raw).first { it.id == "rs-games" }
+        assertEquals("zip", recipe.installType)
+        assertEquals(listOf("https://github.com/rsgames-zgp/rsgames-client-releases/releases/download/v2.3/rsg-windows-x86_64.zip"), recipe.downloads)
+        assertEquals("rsg.exe", recipe.launcherExe)
+        assertTrue(recipe.winetricks.isEmpty())
+        assertTrue(recipe.usesTolkOrNvda)
+        assertFalse(recipe.usesSapi)
+    }
+
+    @Test
     fun `resolves Crazy Party launcher exe despite helper exes`() {
         val tmpDir = kotlin.io.path.createTempDirectory("voxdeck_cp_test").toFile()
         try {

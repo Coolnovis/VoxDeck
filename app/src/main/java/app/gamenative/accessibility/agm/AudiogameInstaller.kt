@@ -6,6 +6,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.net.HttpURLConnection
 import java.net.URL
@@ -244,7 +245,15 @@ object AudiogameInstaller {
             }
 
             // Replace any bundled nvdaControllerClient / Tolk DLLs inside the game directory with VoxDeck's bridge DLLs.
-            patchBundledSpeechDlls(context, targetDir)
+            val patchedSpeechDlls = patchBundledSpeechDlls(context, targetDir)
+            if (patchedSpeechDlls > 0) {
+                Timber.i(
+                    "[VoxDeckAGM] Patched %d bundled speech DLL(s) for %s in %s",
+                    patchedSpeechDlls,
+                    recipe.id,
+                    targetDir.absolutePath,
+                )
+            }
 
             // Record the preferred launcher executable relative path for multi-EXE games.
             resolveAndWriteLauncherHint(targetDir, recipe)
@@ -386,25 +395,50 @@ object AudiogameInstaller {
         }
     }
 
-    private fun extractZipSafely(zipFile: File, targetDir: File) {
-        val canonicalRoot = targetDir.canonicalFile.path + File.separator
+    private val WINDOWS_ABSOLUTE_PATH = Regex("^[A-Za-z]:")
+
+    /**
+     * Extracts [zipFile] into [targetDir]. ZIP entry names can use either '/' or '\\'
+     * as the separator (some Windows-built ZIPs use only backslashes). Entries that
+     * resolve outside [targetDir] after normalisation are skipped.
+     */
+    internal fun extractZipSafely(zipFile: File, targetDir: File) {
+        val canonicalRoot = targetDir.canonicalFile.toPath()
+        targetDir.mkdirs()
         ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
-                val outFile = File(targetDir, entry.name)
-                if (!outFile.canonicalFile.path.startsWith(canonicalRoot)) {
-                    Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
-                    continue
-                }
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { out ->
-                        zis.copyTo(out)
+                try {
+                    val normalizedName = entry.name.replace('\\', '/')
+                    val isDirectory = entry.isDirectory || normalizedName.endsWith("/")
+                    val relativeName = normalizedName.trimEnd('/')
+                    if (relativeName.isEmpty()) continue
+                    val relativePath = runCatching { Paths.get(relativeName).normalize() }.getOrNull()
+                    if (relativePath == null ||
+                        relativePath.isAbsolute ||
+                        relativePath.startsWith("..") ||
+                        relativePath.toString().isEmpty() ||
+                        WINDOWS_ABSOLUTE_PATH.containsMatchIn(relativeName)
+                    ) {
+                        Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
+                        continue
                     }
+                    val outFile = canonicalRoot.resolve(relativePath).normalize().toFile()
+                    if (!outFile.canonicalFile.toPath().startsWith(canonicalRoot)) {
+                        Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
+                        continue
+                    }
+                    if (isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { out ->
+                            zis.copyTo(out)
+                        }
+                    }
+                } finally {
+                    zis.closeEntry()
                 }
-                zis.closeEntry()
             }
         }
     }
