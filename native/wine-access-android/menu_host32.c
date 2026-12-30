@@ -11,24 +11,36 @@ static WCHAR hookExclusionsValue[32767];
 // supplies 32-bit menu/editor hooks without requiring 32-bit Linux GLib/Winelib.
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show) {
   (void)instance; (void)previous; (void)show;
+  wine_access_log_init();
+  wine_access_log("wine-access: hook log host=x86 file=%ls",
+                  wine_access_log_file_path()[0] ? wine_access_log_file_path() : L"(unavailable)");
   char *end;
   DWORD parentId = strtoul(args, &end, 10);
   HWND bridge = (HWND)(UINT_PTR)strtoul(end, &end, 10);
   DWORD bridgeProcess = 0;
   GetWindowThreadProcessId(bridge, &bridgeProcess);
-  if (!parentId || bridgeProcess != parentId) return 1;
+  if (!parentId || bridgeProcess != parentId) {
+    wine_access_log("wine-access: 32-bit hook host invalid parent or bridge");
+    return 1;
+  }
   HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parentId);
-  if (!parent) return 1;
+  if (!parent) {
+    wine_access_log("wine-access: 32-bit hook host cannot open parent (error %lu)",
+                    (unsigned long)GetLastError());
+    return 1;
+  }
   // The parent helper publishes its --exclude-hook-program list here. An
   // unreadable list must not silently un-exclude a program: run no hooks.
   DWORD exclusionsLength = GetEnvironmentVariableW(
       L"WINE_ACCESS_EXCLUDE_HOOK_PROGRAMS", hookExclusionsValue, ARRAYSIZE(hookExclusionsValue));
   if (exclusionsLength >= ARRAYSIZE(hookExclusionsValue)) {
-    fprintf(stderr, "wine-access: 32-bit hook exclusions unavailable\n");
+    wine_access_log("wine-access: 32-bit hook exclusions unavailable");
     CloseHandle(parent);
     return 1;
   }
   if (exclusionsLength) wine_access_hook_exclusions_parse(&hookExclusions, hookExclusionsValue);
+  wine_access_log("wine-access: 32-bit hook host started exclusions=%u",
+                  (unsigned)hookExclusions.count);
 
   WCHAR path[4096] = {0};
   DWORD length = GetModuleFileNameW(NULL, path, 4096);
@@ -45,8 +57,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
   HOOKPROC callback = module ? (HOOKPROC)GetProcAddress(module, "WineAccessMenuHook") : NULL;
   HOOKPROC inputCallback = module ? (HOOKPROC)GetProcAddress(module, "WineAccessInputHook") : NULL;
   WineAccessForegroundHooks hooks = {module, callback, inputCallback, NULL, NULL, 0, &hookExclusions};
-  if (!callback || !inputCallback)
-    fprintf(stderr, "wine-access: 32-bit menu/editor hooks unavailable (error %lu)\n", GetLastError());
+  if (!callback || !inputCallback) {
+    wine_access_log("wine-access: 32-bit menu/editor hooks unavailable (error %lu)",
+                    (unsigned long)GetLastError());
+  }
   if (callback && inputCallback) {
     while (IsWindow(bridge)) {
       wine_access_update_hooks(&hooks, TRUE);

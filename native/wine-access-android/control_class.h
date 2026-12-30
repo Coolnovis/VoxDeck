@@ -16,7 +16,10 @@ static inline BOOL wine_access_class_matches(const WCHAR *className, const WCHAR
       (lstrcmpiW(className, L"TButton") == 0 ||
        lstrcmpiW(className, L"TBitBtn") == 0)) return TRUE;
   if (lstrcmpiW(nativeName, L"Static") == 0 &&
-      lstrcmpiW(className, L"TStaticText") == 0) return TRUE;
+      (lstrcmpiW(className, L"TStaticText") == 0 ||
+       lstrcmpiW(className, L"TNewStaticText") == 0)) return TRUE;
+  if (lstrcmpiW(nativeName, L"msctls_progress32") == 0 &&
+      lstrcmpiW(className, L"TNewProgressBar") == 0) return TRUE;
   if (lstrlenW(className) > 4 &&
       CompareStringOrdinal(className, 4, L"ATL:", 4, TRUE) == CSTR_EQUAL &&
       lstrcmpiW(className + 4, nativeName) == 0) return TRUE;

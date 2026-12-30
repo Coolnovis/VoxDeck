@@ -634,10 +634,25 @@ object AudiogameInstaller {
 
     const val LAUNCHER_HINT_FILE = ".voxdeck_launcher"
 
+    /**
+     * File names of the recipe's downloadable installers for installer_exe recipes. They are
+     * setup programs, not the game, and must never be recorded as the launcher hint.
+     */
+    internal fun recipeInstallerExeNames(recipe: AudiogameRecipe): Set<String> {
+        if (recipe.installType != "installer_exe") return emptySet()
+        return recipe.downloads
+            .mapIndexed { idx, url -> filenameForUrl(url, "${recipe.id}_$idx.bin") }
+            .filter { it.endsWith(".exe", ignoreCase = true) }
+            .map { it.lowercase() }
+            .toSet()
+    }
+
     internal fun resolveLauncherRelativePath(gameDir: File, recipe: AudiogameRecipe): String? {
+        val installerNames = recipeInstallerExeNames(recipe)
         val allExes = gameDir.walkTopDown().maxDepth(4)
             .filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
             .filterNot { it.name.startsWith("unins", ignoreCase = true) }
+            .filterNot { it.name.lowercase() in installerNames }
             .toList()
         if (allExes.isEmpty()) return null
 
@@ -692,6 +707,38 @@ object AudiogameInstaller {
     }
 
     /**
+     * Refreshes the game folder's launcher hint after an installed game was found. A launcher
+     * inside the game folder replaces the hint; an installed game that lives in the Wine prefix
+     * (Program Files) removes a stale hint (for example one left pointing at the installer), so
+     * auto-detection can never start the setup program again.
+     */
+    internal fun updateLauncherHintAfterInstall(gameDir: File, recipe: AudiogameRecipe, installed: File?): String? {
+        val hint = File(gameDir, LAUNCHER_HINT_FILE)
+        val installedInside = installed != null && runCatching {
+            installed.canonicalFile.startsWith(gameDir.canonicalFile)
+        }.getOrDefault(false)
+        val rel = if (installedInside) {
+            runCatching {
+                gameDir.canonicalFile.toPath()
+                    .relativize(installed!!.canonicalFile.toPath())
+                    .toString()
+                    .replace(File.separatorChar, '/')
+            }.getOrNull()
+        } else {
+            resolveLauncherRelativePath(gameDir, recipe)
+        }
+        if (rel != null) {
+            return runCatching {
+                hint.writeText(rel)
+                Timber.i("[VoxDeckAGM] Updated launcher hint for %s -> %s", recipe.id, rel)
+                rel
+            }.getOrNull()
+        }
+        runCatching { hint.delete() }
+        return null
+    }
+
+    /**
      * Inspects a Windows PE file header to determine whether it is 64-bit (AMD64 / ARM64)
      * or 32-bit (x86). Returns null if the file is not a readable PE image.
      */
@@ -731,8 +778,135 @@ object AudiogameInstaller {
         }
     }
 
-    fun patchBundledSpeechDlls(context: Context, gameDir: File) {
-        gameDir.walkTopDown().maxDepth(6).filter { it.isFile }.forEach { file ->
+    /** Result of one bounded background scan of the Wine prefix for bundled speech DLLs. */
+    data class PrefixSpeechPatchResult(
+        val dirsVisited: Int,
+        val foundDirs: Int,
+        val patched: Int,
+        val timedOut: Boolean,
+        val elapsedMs: Long,
+    )
+
+    /** Time and directory budget for a prefix scan. Never used on the launch thread. */
+    internal class PrefixScanBudget(
+        private val deadlineMs: Long,
+        private val nowMs: () -> Long,
+        private val maxDirs: Int,
+    ) {
+        var dirsVisited: Int = 0
+            private set
+        var timedOut: Boolean = false
+            private set
+
+        fun exhausted(): Boolean {
+            if (timedOut) return true
+            if (dirsVisited >= maxDirs || nowMs() >= deadlineMs) {
+                timedOut = true
+                return true
+            }
+            return false
+        }
+
+        fun visit() {
+            dirsVisited++
+        }
+    }
+
+    /**
+     * Finds bundled accessible_output2 library folders under a Wine prefix. Those libraries load
+     * nvdaControllerClient beside the Python package instead of from system32. The Windows and
+     * VoxDeck folders are skipped so only application files are considered. When [budget] is
+     * supplied the walk stops as soon as its deadline or directory limit is reached.
+     */
+    internal fun findAccessibleOutput2Dirs(
+        driveC: File,
+        maxDepth: Int = 6,
+        budget: PrefixScanBudget? = null,
+    ): List<File> {
+        if (budget?.exhausted() == true) return emptyList()
+        val topDirs = driveC.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        val skipTop = setOf(
+            "windows", "voxdeck", "dosdevices", "programdata",
+            "\$recycle.bin", "system volume information",
+        )
+        val found = mutableListOf<File>()
+        fun walk(dir: File, depth: Int): Boolean {
+            if (budget?.exhausted() == true) return false
+            budget?.visit()
+            val children = dir.listFiles() ?: return true
+            for (child in children.sortedBy { it.name.lowercase() }) {
+                if (budget?.exhausted() == true) return false
+                if (!child.isDirectory) continue
+                if (child.name.equals("accessible_output2", ignoreCase = true)) {
+                    found.add(child)
+                    continue
+                }
+                if (depth >= maxDepth) continue
+                if (runCatching { java.nio.file.Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)) continue
+                if (!walk(child, depth + 1)) return false
+            }
+            return true
+        }
+        for (top in topDirs) {
+            if (budget?.exhausted() == true) break
+            if (top.name.lowercase() in skipTop) continue
+            if (!walk(top, 0)) break
+        }
+        return found
+    }
+
+    /**
+     * Bounded prefix scan for bundled speech DLLs. Call only from a background thread; never from
+     * the launch thread. The time budget is checked between every directory and before each
+     * patch, and [onStep] logs the start and end of every step.
+     */
+    internal fun patchBundledSpeechDllsInPrefix(
+        context: Context,
+        driveC: File,
+        timeoutMs: Long = 2_000L,
+        maxDirs: Int = 20_000,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        onStep: (String) -> Unit = {},
+    ): PrefixSpeechPatchResult {
+        val started = nowMs()
+        val budget = PrefixScanBudget(started + timeoutMs, nowMs, maxDirs)
+        onStep("scan start driveC=${driveC.absolutePath} timeoutMs=$timeoutMs maxDirs=$maxDirs")
+        val dirs = findAccessibleOutput2Dirs(driveC, budget = budget)
+        onStep(
+            "scan end elapsed=${nowMs() - started}ms dirs=${budget.dirsVisited} found=${dirs.size} " +
+                "timedOut=${budget.timedOut}",
+        )
+        var patched = 0
+        for (dir in dirs) {
+            if (budget.exhausted()) break
+            val patchStarted = nowMs()
+            onStep("patch start dir=${dir.absolutePath}")
+            val count = patchBundledSpeechDlls(context, dir, shouldStop = { budget.exhausted() })
+            patched += count
+            onStep("patch end dir=${dir.absolutePath} patched=$count elapsed=${nowMs() - patchStarted}ms")
+        }
+        val result = PrefixSpeechPatchResult(
+            dirsVisited = budget.dirsVisited,
+            foundDirs = dirs.size,
+            patched = patched,
+            timedOut = budget.timedOut,
+            elapsedMs = nowMs() - started,
+        )
+        onStep(
+            "scan done elapsed=${result.elapsedMs}ms dirs=${result.dirsVisited} " +
+                "found=${result.foundDirs} patched=${result.patched} timedOut=${result.timedOut}",
+        )
+        return result
+    }
+
+    fun patchBundledSpeechDlls(
+        context: Context,
+        gameDir: File,
+        shouldStop: () -> Boolean = { false },
+    ): Int {
+        var patched = 0
+        for (file in gameDir.walkTopDown().maxDepth(6).filter { it.isFile }) {
+            if (shouldStop()) break
             val lower = file.name.lowercase()
             val backup = File(file.parentFile, "${file.name}.voxdeck.orig")
             val assetPath = when (lower) {
@@ -744,19 +918,30 @@ object AudiogameInstaller {
                     if (is64) "$SPEECH_ASSET_ROOT/x64/Tolk.dll" else "$SPEECH_ASSET_ROOT/x86/Tolk.dll"
                 }
                 else -> null
-            } ?: return@forEach
+            } ?: continue
 
             try {
+                val bytes = context.assets.open(assetPath).use { it.readBytes() }
+                if (file.length() == bytes.size.toLong() &&
+                    runCatching { file.readBytes().contentEquals(bytes) }.getOrDefault(false)) {
+                    continue
+                }
                 if (!backup.exists()) {
                     file.copyTo(backup, overwrite = false)
                 }
-                context.assets.open(assetPath).use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
+                val temp = File(file.parentFile, ".${file.name}.voxdeck.tmp")
+                try {
+                    temp.writeBytes(bytes)
+                    if (!temp.renameTo(file)) file.writeBytes(bytes)
+                } finally {
+                    temp.delete()
                 }
+                patched++
                 Timber.i("[VoxDeckAGM] Patched %s with %s", file.absolutePath, assetPath)
             } catch (e: Exception) {
                 Timber.w(e, "[VoxDeckAGM] Could not patch speech DLL %s", file.absolutePath)
             }
         }
+        return patched
     }
 }

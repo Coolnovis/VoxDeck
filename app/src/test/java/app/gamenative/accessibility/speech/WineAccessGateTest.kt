@@ -41,4 +41,23 @@ class WineAccessGateTest {
         assertTrue(WineAccessGate.isEnabled(on))
         assertFalse(WineAccessGate.isEnabled(off))
     }
+
+    @Test
+    fun `spoken setup progress is on by default and a saved off wins`() {
+        val container = Container("CUSTOM_GAME_unsaved")
+        assertTrue(WineAccessGate.speaksProgress(container))
+        assertTrue(ContainerData().speakSetupProgress)
+        container.putExtra(WineAccessGate.EXTRA_SPEAK_PROGRESS, "false")
+        assertFalse(WineAccessGate.speaksProgress(container))
+        container.putExtra(WineAccessGate.EXTRA_SPEAK_PROGRESS, "true")
+        assertTrue(WineAccessGate.speaksProgress(container))
+    }
+
+    @Test
+    fun `an old saved speakSetupProgress value does not turn the new speech default off`() {
+        val container = Container("CUSTOM_GAME_upgraded").apply {
+            putExtra("speakSetupProgress", "false")
+        }
+        assertTrue(WineAccessGate.speaksProgress(container))
+    }
 }

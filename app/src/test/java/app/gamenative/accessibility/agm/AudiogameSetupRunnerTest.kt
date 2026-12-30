@@ -99,4 +99,105 @@ class AudiogameSetupRunnerTest {
             dir.deleteRecursively()
         }
     }
+
+    private fun tempDir(prefix: String): File = Files.createTempDirectory(prefix).toFile()
+
+    private fun writeExe(file: File): File {
+        file.parentFile?.mkdirs()
+        file.writeBytes("MZ".toByteArray(Charsets.ISO_8859_1))
+        return file
+    }
+
+    @Test
+    fun `finds installed launcher in Program Files x86 with another folder spelling`() {
+        val root = tempDir("voxdeck-prefix")
+        try {
+            val driveC = File(root, "drive_c").apply { mkdirs() }
+            val installed = writeExe(File(driveC, "Program Files (x86)/Example_Game/example.exe"))
+            writeExe(File(driveC, "Program Files/Other/example.exe"))
+            val installer = writeExe(File(root, "A/setup.exe"))
+            val found = AudiogameSetupRunner.findInstalledLauncher(
+                driveC,
+                "c:\\Program Files\\Example Game\\example.exe",
+                listOf("Example Game", "example-game"),
+                installer,
+            )
+            assertEquals(installed.canonicalFile, found?.canonicalFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `finds installed launcher on the exact recipe path ignoring case`() {
+        val root = tempDir("voxdeck-prefix-exact")
+        try {
+            val driveC = File(root, "drive_c").apply { mkdirs() }
+            val installed = writeExe(File(driveC, "Program Files/My Game/game.exe"))
+            val found = AudiogameSetupRunner.findInstalledLauncher(
+                driveC,
+                "C:\\program files\\MY GAME\\GAME.EXE",
+            )
+            assertEquals(installed.canonicalFile, found?.canonicalFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `installed launcher search ignores the installer and missing games`() {
+        val root = tempDir("voxdeck-prefix-missing")
+        try {
+            val driveC = File(root, "drive_c").apply { mkdirs() }
+            val installer = writeExe(File(driveC, "Program Files/My Game/game.exe"))
+            assertNull(AudiogameSetupRunner.findInstalledLauncher(driveC, "c:\\Program Files\\My Game\\game.exe", installer = installer))
+            assertNull(AudiogameSetupRunner.findInstalledLauncher(driveC, "c:\\Program Files\\My Game\\missing.exe"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `launcher hint is not written for an installer executable`() {
+        val dir = tempDir("voxdeck-hint-installer")
+        try {
+            writeExe(File(dir, "setup.exe"))
+            assertNull(AudiogameInstaller.resolveLauncherRelativePath(dir, recipe("")))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stale installer hint is removed when the game is installed in the prefix`() {
+        val root = tempDir("voxdeck-hint-stale")
+        try {
+            val gameDir = File(root, "Audiogames/test-installer").apply { mkdirs() }
+            writeExe(File(gameDir, "setup.exe"))
+            val hint = File(gameDir, AudiogameInstaller.LAUNCHER_HINT_FILE).apply { writeText("setup.exe") }
+            val installed = writeExe(File(root, "drive_c/Program Files (x86)/Test Game/game.exe"))
+            val result = AudiogameInstaller.updateLauncherHintAfterInstall(gameDir, recipe(""), installed)
+            assertNull(result)
+            assertFalse(hint.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `launcher hint points at the game when it is installed in the game folder`() {
+        val root = tempDir("voxdeck-hint-inside")
+        try {
+            val gameDir = File(root, "Audiogames/test-installer").apply { mkdirs() }
+            val installed = writeExe(File(gameDir, "bin/game.exe"))
+            val result = AudiogameInstaller.updateLauncherHintAfterInstall(gameDir, recipe(""), installed)
+            assertEquals("bin/game.exe", result)
+            assertEquals(
+                "bin/game.exe",
+                File(gameDir, AudiogameInstaller.LAUNCHER_HINT_FILE).readText(),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

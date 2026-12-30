@@ -279,6 +279,7 @@ object VoxDeckSpeechBridgeServer {
                             onCancel = {
                                 queue.enqueue(VoxDeckSpeechDispatchQueue.Command.Cancel)
                             },
+                            onProgress = { percent -> VoxDeckProgressTone.play(percent) },
                         )
                     } else {
                         handleJsonLine(line)
@@ -296,6 +297,7 @@ object VoxDeckSpeechBridgeServer {
         onSpeak: (text: String, interrupt: Boolean) -> Unit = { t, i -> VoxDeckSpeechRouter.speak(t, interrupt = i) },
         onSpeakWithParams: ((text: String, interrupt: Boolean, rate: Float, volume: Float) -> Unit)? = null,
         onCancel: () -> Unit = { VoxDeckSpeechRouter.stop() },
+        onProgress: (percent: Int) -> Unit = { percent -> VoxDeckProgressTone.play(percent) },
     ): Boolean {
         val json = try {
             JSONObject(line)
@@ -367,6 +369,28 @@ object VoxDeckSpeechBridgeServer {
                 val formatted = formatControlEvent(json)
                 if (formatted.isNotBlank()) {
                     onSpeak(formatted, true)
+                }
+                return true
+            }
+            "progress" -> {
+                // NVDA-style progress update: mode=both plays one beep and speaks the percent,
+                // mode=beep plays the beep only, mode=speech speaks without the beep. A message
+                // without mode keeps the old beep-only behavior (speech arrives as a speak line).
+                val percent = json.optInt("percent", -1)
+                if (percent in 0..100) {
+                    val mode = ProgressOutputMode.parse(json.optString("mode", ""))
+                    val output = progressOutputFor(mode)
+                    Timber.d(
+                        "[VoxDeckBridge] progress percent=%d mode=%s beep=%s speech=%s",
+                        percent,
+                        mode.wireName,
+                        output.beep,
+                        output.speech,
+                    )
+                    if (output.beep) onProgress(percent)
+                    if (output.speech) dispatchSpeak("Progress: $percent percent", false)
+                } else {
+                    Timber.d("[VoxDeckBridge] progress ignored percent=%d", percent)
                 }
                 return true
             }

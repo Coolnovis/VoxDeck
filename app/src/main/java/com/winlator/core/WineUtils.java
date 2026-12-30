@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import com.winlator.container.Container;
+import com.winlator.container.ContainerFiles;
 import com.winlator.fexcore.FEXCoreManager;
 import com.winlator.xenvironment.ImageFs;
 
@@ -25,9 +26,30 @@ import timber.log.Timber;
 
 public abstract class WineUtils {
     public static void createDosdevicesSymlinks(Context context, Container container) throws IOException {
-        String dosdevicesPath = (new File(container.getRootDir(), ".wine/dosdevices")).getPath();
-        File[] files = (new File(dosdevicesPath)).listFiles();
+        File wineDir = new File(container.getRootDir(), ".wine");
+        File dosdevicesDir = new File(wineDir, ContainerFiles.DOSDEVICES);
+        String dosdevicesPath = dosdevicesDir.getPath();
+        // A game uninstaller can remove the whole dosdevices folder with its drive links through Wine.
+        // Without the folder every FileUtils.symlink() below fails with ENOENT and wine starts with
+        // no A:, C:, D:, E: or Z: drive. Recreate the folder and log it.
+        if (container.isOverlay()) {
+            // The guest delete can leave overlay markers that hide the folder and its links from the
+            // merged view; clear them and mark the folder opaque again after it exists.
+            ContainerFiles.resetDosdevicesOverlay(container);
+        }
+        if (!dosdevicesDir.isDirectory()) {
+            boolean created = dosdevicesDir.mkdirs();
+            if (created) {
+                Log.i("WineUtils", "Recreated missing dosdevices directory at " + dosdevicesPath);
+                Timber.i("[WineUtils] Recreated missing .wine/dosdevices at %s; restoring drive links", dosdevicesPath);
+            } else {
+                Log.e("WineUtils", "Could not recreate missing dosdevices directory at " + dosdevicesPath);
+                Timber.w("[WineUtils] Could not recreate missing .wine/dosdevices at %s", dosdevicesPath);
+            }
+        }
+        File[] files = dosdevicesDir.listFiles();
         if (files != null) for (File file : files) if (file.getName().matches("[a-z]:")) file.delete();
+        if (container.isOverlay()) ContainerFiles.markOpaque(wineDir, ContainerFiles.DOSDEVICES);
 
         FileUtils.symlink("../drive_c", dosdevicesPath+"/c:");
         // Z: must point at the resolved imagefs root so the guest sees only opt, home, usr, etc.,

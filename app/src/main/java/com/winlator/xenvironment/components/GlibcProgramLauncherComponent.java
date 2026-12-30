@@ -301,6 +301,11 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
     }
 
     public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResultStreaming(command, includeStderr, extraEnv, unsetEnv, null);
+    }
+
+    @Override
+    public ProcessHelper.ExecResult execShellCommandResultStreaming(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv, ProcessHelper.LineListener listener) {
         Context context = environment.getContext();
         ImageFs imageFs = ImageFs.find(context);
         File rootDir = imageFs.getRootDir();
@@ -355,6 +360,6 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
         // Execute the command and capture its output and exit status.
         Log.d("GlibcProgramLauncherComponent", "Shell command is " + finalCommand);
         return ProcessHelper.execWithOutputResult(finalCommand, envVars.toStringArray(),
-                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr, -1);
+                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr, -1, listener);
     }
 }

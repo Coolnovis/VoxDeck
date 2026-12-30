@@ -4458,17 +4458,24 @@ private fun armWineAccessLauncher(
     speechEnv: Map<String, String>,
 ) {
     val injector = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector
+    val progressMode = if (app.gamenative.accessibility.speech.WineAccessGate.speaksProgress(container)) "both" else "beep"
+    val helperEnv = speechEnv + (app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WINE_ACCESS_PROGRESS_ENV to progressMode)
     injector.armSessionWineAccess(
         enabled = app.gamenative.accessibility.speech.WineAccessGate.isEnabled(container),
         displayServer = displayServer.name,
         winePrefix = File(imageFs.wineprefix),
-        speechEnv = speechEnv,
+        speechEnv = helperEnv,
         addOnGuestStarted = { listener -> launcher.addOnGuestStarted(listener) },
         sessionActive = { session == guestSession.get() },
         isWineServerRunning = { ProcessHelper.isWineServerRunning() },
         execShell = { command, launchEnv ->
             val extra = EnvVars().apply { for ((name, value) in launchEnv) put(name, value) }
             val result = launcher.execShellCommandResult(command, true, extra, null)
+            app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WineAccessExecResult(result.exitCode, result.output)
+        },
+        execShellStreaming = { command, launchEnv, onLine ->
+            val extra = EnvVars().apply { for ((name, value) in launchEnv) put(name, value) }
+            val result = launcher.execShellCommandResultStreaming(command, true, extra, null, ProcessHelper.LineListener { line -> onLine(line) })
             app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WineAccessExecResult(result.exitCode, result.output)
         },
     )
@@ -4758,10 +4765,13 @@ private fun setupXEnvironment(
         envVars.put(
             "WINEDEBUG",
             if (enableWineDebug && wineDebugChannels.isNotEmpty())
-                // debugstr carries OutputDebugString, which VoxDeck's speech bridge uses for its
-                // diagnostics, so it's always on when Wine logging is.
-                "+" + (wineDebugChannels.split(',').map { it.trim() }.filter { it.isNotEmpty() } + "debugstr")
-                    .distinct().joinToString(",+")
+                // Wine 12 logs OutputDebugStringA on the "debugstr" channel; Wine 11 (Proton)
+                // logs it on "seh". Keep both on when Wine logging is, so debug output from any
+                // component reaches the log. VoxDeck's own bridges also write speech-bridge.log.
+                "+" + (
+                    wineDebugChannels.split(',').map { it.trim() }.filter { it.isNotEmpty() } +
+                        listOf("debugstr", "seh")
+                    ).distinct().joinToString(",+")
             else
                 "-all",
         )
@@ -5180,15 +5190,27 @@ private fun setupXEnvironment(
     if (sessionDisplay == SessionDisplay.GAMESCOPE) {
         armGamescopeWindowHelper(context, guestProgramLauncherComponent)
     }
+    var wineAccessEnv = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.wineAccessBaseEnvironment(
+        envVars,
+        sessionDisplay.name,
+        GamescopeSettings.x11DisplayPath(imageFs.rootDir).absolutePath,
+    )
+    if (sessionDisplay == SessionDisplay.GAMESCOPE && maliVenusActive) {
+        // The guest Wine command gets the Venus ICD through gamescopeGuestEnv; the Wine Access
+        // helper is a separate Wine process and needs the same working Vulkan environment.
+        wineAccessEnv = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.applyEnvironmentEntries(
+            wineAccessEnv,
+            MaliVenus.gamescopeGuestEnv(context),
+        )
+    }
     armWineAccessLauncher(
         container!!,
         sessionDisplay,
         imageFs,
         guestProgramLauncherComponent,
         session,
-        app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.speechEnvironment(envVars),
+        wineAccessEnv,
     )
-
     environment.addComponent(WineRequestComponent())
 
     FEXCoreManager.ensureAppConfigOverrides(context)
@@ -5290,6 +5312,14 @@ private fun setupXEnvironment(
         }
         throw e
     }
+
+    // Start the bounded bundled-DLL watcher only after the guest launch has been started. It
+    // spawns a low-priority daemon thread and never scans on the launch thread.
+    app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+        context = context,
+        winePrefix = File(imageFs.wineprefix),
+        sessionActive = { session == guestSession.get() },
+    )
 
     if (gameSource == GameSource.STEAM && container.isLaunchHeadlessSteam) {
         val gameIdInt = ContainerUtils.extractGameIdFromContainerId(appId)

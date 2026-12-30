@@ -1,5 +1,6 @@
 package app.gamenative.accessibility.speech
 
+import app.gamenative.accessibility.agm.AudiogameInstaller
 import app.gamenative.accessibility.agm.AudiogameSetupRunner
 import com.winlator.core.envvars.EnvVars
 import java.io.File
@@ -49,6 +50,90 @@ class VoxDeckSpeechBridgeInjectorTest {
     }
 
     @Test
+    fun `bundled accessible_output2 folders are found outside system folders`() {
+        val root = Files.createTempDirectory("voxdeck-ao2-scan").toFile()
+        try {
+            val driveC = File(root, "drive_c").apply { mkdirs() }
+            val gameLib = File(driveC, "Program Files (x86)/City_Of_Division/accessible_output2").apply { mkdirs() }
+            File(driveC, "windows/accessible_output2").mkdirs()
+            File(driveC, "voxdeck/accessible_output2").mkdirs()
+            val found = AudiogameInstaller.findAccessibleOutput2Dirs(driveC)
+            assertEquals(listOf(gameLib.canonicalFile), found.map { it.canonicalFile })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech watcher refreshes the prefix while the session is active`() {
+        val prefix = Files.createTempDirectory("voxdeck-ao2-watch").toFile()
+        File(prefix, "drive_c").mkdirs()
+        try {
+            var now = 0L
+            var scans = 0
+            var spawnName: String? = null
+            var background: (() -> Unit)? = null
+            VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+                context = null,
+                winePrefix = prefix,
+                sessionActive = { scans < 2 },
+                pollMs = 500L,
+                initialDelayMs = 0L,
+                spawn = { name, body ->
+                    spawnName = name
+                    background = body
+                },
+                sleepMs = { now += it },
+                nowMs = { now },
+                scanOnce = {
+                    scans++
+                    AudiogameInstaller.PrefixSpeechPatchResult(1, 1, 1, false, 0L)
+                },
+            )
+            assertEquals("voxdeck-bundled-speech", spawnName)
+            background!!.invoke()
+            assertEquals(2, scans)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech watcher backs off after a timed out scan`() {
+        val prefix = Files.createTempDirectory("voxdeck-ao2-watch-timeout").toFile()
+        File(prefix, "drive_c").mkdirs()
+        try {
+            var now = 0L
+            var scans = 0
+            val sleeps = mutableListOf<Long>()
+            var background: (() -> Unit)? = null
+            VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+                context = null,
+                winePrefix = prefix,
+                sessionActive = { scans < 2 },
+                pollMs = 1_000L,
+                initialDelayMs = 0L,
+                maxDurationMs = 60_000L,
+                spawn = { _, body -> background = body },
+                sleepMs = {
+                    sleeps.add(it)
+                    now += it
+                },
+                nowMs = { now },
+                scanOnce = {
+                    scans++
+                    AudiogameInstaller.PrefixSpeechPatchResult(1, 1, 0, true, 2_000L)
+                },
+            )
+            background!!.invoke()
+            assertEquals(2, scans)
+            assertTrue(sleeps.contains(5_000L))
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `launch command starts the staged Wine Access exe explicitly`() {
         val prefix = prefixWithWineAccess()
         try {
@@ -94,12 +179,14 @@ class VoxDeckSpeechBridgeInjectorTest {
                 "VOXDECK_SPEECH_PORT" to "3458",
                 "VOXDECK_SPEECH_TOKEN" to "stale-token",
                 "WINEDLLOVERRIDES" to "sapi=n,b",
+                VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV to "shell",
             ),
             bridge = readyBridge,
         )
         assertEquals("4567", launchEnv["VOXDECK_SPEECH_PORT"])
         assertEquals("live-token", launchEnv["VOXDECK_SPEECH_TOKEN"])
         assertEquals("sapi=n,b", launchEnv["WINEDLLOVERRIDES"])
+        assertEquals("shell", launchEnv[VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV])
     }
 
     @Test
@@ -440,6 +527,242 @@ class VoxDeckSpeechBridgeInjectorTest {
                 serverTimeoutMs = 1_000L,
             )
             assertFalse(executed)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `base environment gives Gamescope the full X11 socket and keeps Wine debug channels`() {
+        val gameEnv = EnvVars().speech().apply { put("WINEDEBUG", "-all,+debugstr") }
+        val gamescope = VoxDeckSpeechBridgeInjector.wineAccessBaseEnvironment(
+            gameEnv,
+            VoxDeckSpeechBridgeInjector.GAMESCOPE_DISPLAY_SERVER,
+            "/prefix/imagefs/usr/tmp/.X11-unix/X0",
+        )
+        assertEquals("/prefix/imagefs/usr/tmp/.X11-unix/X0", gamescope["DISPLAY"])
+        assertEquals("shell", gamescope[VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV])
+        assertEquals("-all,+debugstr", gamescope["WINEDEBUG"])
+        assertEquals("3458", gamescope["VOXDECK_SPEECH_PORT"])
+        assertEquals("game-token", gamescope["VOXDECK_SPEECH_TOKEN"])
+        val x11 = VoxDeckSpeechBridgeInjector.wineAccessBaseEnvironment(
+            gameEnv,
+            "X11",
+            "/prefix/imagefs/usr/tmp/.X11-unix/X0",
+        )
+        assertEquals(":0", x11["DISPLAY"])
+        assertEquals("shell", x11[VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV])
+        assertEquals("-all,+debugstr", x11["WINEDEBUG"])
+    }
+
+    @Test
+    fun `guest environment entries add the session Vulkan route without losing helper keys`() {
+        val base = mapOf(
+            "DISPLAY" to "/prefix/imagefs/usr/tmp/.X11-unix/X0",
+            VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV to "shell",
+        )
+        val merged = VoxDeckSpeechBridgeInjector.applyEnvironmentEntries(
+            base,
+            listOf(
+                "VK_ICD_FILENAMES=/files/venus/virtio_icd.json",
+                "DD_VENUS=1",
+                "DISPLAY=/override/ignored",
+            ),
+        )
+        assertEquals("shell", merged[VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV])
+        assertEquals("/files/venus/virtio_icd.json", merged["VK_ICD_FILENAMES"])
+        assertEquals("1", merged["DD_VENUS"])
+        assertEquals("/override/ignored", merged["DISPLAY"])
+    }
+
+    @Test
+    fun `X11 helper launch carries and logs DISPLAY`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            val gameEnv = EnvVars().speech().apply { put("WINEDEBUG", "-all") }
+            val speechEnv = VoxDeckSpeechBridgeInjector.wineAccessBaseEnvironment(gameEnv, "X11")
+            var executedEnv: Map<String, String>? = null
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                displayServer = "X11",
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                speechEnv = speechEnv,
+                execShell = { _, env ->
+                    executedEnv = env
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(1, "nodrv")
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = {},
+                elapsedMs = { 0L },
+                settleDelayMs = 0L,
+            )
+            assertEquals(":0", executedEnv?.get("DISPLAY"))
+            assertEquals("shell", executedEnv?.get(VoxDeckSpeechBridgeInjector.WINE_ACCESS_DESKTOP_ENV))
+            val diagnostic = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(diagnostic.contains("display_server=X11"))
+            assertTrue(diagnostic.contains("DISPLAY=:0"))
+            assertTrue(diagnostic.contains("VOXDECK_WINE_DESKTOP=shell"))
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `launch environment enables Wine errors and backtraces without losing game channels`() {
+        val withGameChannels = VoxDeckSpeechBridgeInjector.buildWineAccessLaunchEnv(
+            speechEnv = mapOf("WINEDEBUG" to "-all,+debugstr"),
+            bridge = readyBridge,
+        )
+        assertEquals("-all,+debugstr,err+all,+seh,+winediag,+loaddll", withGameChannels["WINEDEBUG"])
+        val plain = VoxDeckSpeechBridgeInjector.buildWineAccessLaunchEnv(
+            speechEnv = emptyMap(),
+            bridge = readyBridge,
+        )
+        assertEquals("-all,err+all,+seh,+winediag,+loaddll", plain["WINEDEBUG"])
+    }
+
+    @Test
+    fun `diagnostic keeps the full output in files and redacts the speech token`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            val filler = "I replace: rewrite (openat): /a -> /b ".repeat(120)
+            val tail = "err:winediag:nodrv_CreateWindow Application tried to create a window, but no driver could be loaded.\n" +
+                "Unhandled exception: page fault on read access\n" +
+                "Backtrace:\n=>0 0x0000000140001234 in android-wine-access.exe\n"
+            val output = filler + "\n" + tail + "token=live-token\n"
+            val redacted = output.replace("live-token", "[redacted]")
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                displayServer = VoxDeckSpeechBridgeInjector.GAMESCOPE_DISPLAY_SERVER,
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                execShell = { _, _ -> VoxDeckSpeechBridgeInjector.WineAccessExecResult(1, output) },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = {},
+                elapsedMs = { 0L },
+                settleDelayMs = 0L,
+            )
+            val diagnostic = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(diagnostic.contains("status=failed"))
+            assertTrue(diagnostic.contains("display_server=GAMESCOPE"))
+            assertTrue(diagnostic.contains("output_length=${redacted.length}"))
+            assertTrue("the full output must not be truncated", diagnostic.contains("0x0000000140001234"))
+            assertTrue(diagnostic.contains("Backtrace:"))
+            assertTrue(diagnostic.contains("output_file=drive_c/voxdeck/wine-access/startup-output.log"))
+            assertFalse("diagnostic must not contain the token", diagnostic.contains("live-token"))
+
+            val raw = VoxDeckSpeechBridgeInjector.wineAccessOutputFile(prefix).readText()
+            assertTrue(raw.contains(filler))
+            assertTrue(raw.contains(tail))
+            assertTrue(raw.contains("token=[redacted]"))
+            assertFalse("raw output must not contain the token", raw.contains("live-token"))
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `streaming launch flushes wizard and hook lines before the helper exits`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            var seenWhileRunning: String? = null
+            var sessionFileWhileRunning: File? = null
+            VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                winePrefix = prefix,
+                displayServer = "X11",
+                sessionActive = { true },
+                isWineServerRunning = { true },
+                speechEnv = mapOf(
+                    "VOXDECK_SPEECH_PORT" to "3458",
+                    VoxDeckSpeechBridgeInjector.WINE_ACCESS_PROGRESS_ENV to "beep",
+                ),
+                execShell = { _, _ -> error("streaming exec must be used") },
+                execShellStreaming = { _, _, onLine ->
+                    onLine("wine-access: hook log host=x64 file=C:\\voxdeck\\wine-access\\hooks-x64.log")
+                    onLine("wine-access: hooks host=x64 rawfg=0000000000000000 fg=0000000000010056 src=EnumWindows pid=260 attached=1")
+                    onLine("wine-access: inno wizard=00000000000200BA")
+                    onLine("wine-access: inno page labels=3 text=Welcome to the setup wizard")
+                    seenWhileRunning = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+                    sessionFileWhileRunning = VoxDeckSpeechBridgeInjector.wineAccessSessionLogFiles(prefix).singleOrNull()
+                    VoxDeckSpeechBridgeInjector.WineAccessExecResult(
+                        0,
+                        "wine-access: inno page labels=3 text=Welcome to the setup wizard\ntoken=live-token\n",
+                    )
+                },
+                resolveBridge = { readyBridge },
+                isBridgeReady = { true },
+                bridgeDiagnostics = { readyDiagnostics },
+                spawn = { _, body -> body() },
+                sleepMs = {},
+                elapsedMs = { 0L },
+                settleDelayMs = 0L,
+            )
+            val live = seenWhileRunning.orEmpty()
+            assertTrue(
+                "wizard line must be flushed while the helper runs",
+                live.contains("wine-access: inno wizard=00000000000200BA"),
+            )
+            assertTrue(live.contains("wine-access: inno page labels=3 text=Welcome to the setup wizard"))
+            assertTrue(live.contains("attached=1"))
+            assertTrue(live.contains("VOXDECK_SPEECH_PROGRESS=beep"))
+            assertFalse("live log must not contain the speech token", live.contains("live-token"))
+
+            val sessionFile = sessionFileWhileRunning!!
+            assertTrue(sessionFile.name.startsWith("startup-") && sessionFile.name.endsWith(".log"))
+            assertTrue(sessionFile.readText().contains("wine-access: inno page labels=3 text=Welcome to the setup wizard"))
+
+            val done = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(done.contains("status=exited"))
+            assertTrue(done.contains("exit_code=0"))
+            assertTrue(done.contains("bridge_wine_access_messages=1"))
+            assertTrue(done.contains("session_log=drive_c/voxdeck/wine-access/${sessionFile.name}"))
+            assertFalse(done.contains("live-token"))
+            assertEquals(sessionFile.readText(), done)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `each launch keeps its own session log and startup log shows the latest`() {
+        val prefix = prefixWithWineAccess()
+        try {
+            fun launch(marker: String) {
+                VoxDeckSpeechBridgeInjector.scheduleWineAccessLaunch(
+                    winePrefix = prefix,
+                    sessionActive = { true },
+                    isWineServerRunning = { true },
+                    execShell = { _, _ -> VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, marker) },
+                    execShellStreaming = { _, _, onLine ->
+                        onLine(marker)
+                        VoxDeckSpeechBridgeInjector.WineAccessExecResult(0, marker)
+                    },
+                    resolveBridge = { readyBridge },
+                    isBridgeReady = { true },
+                    bridgeDiagnostics = { readyDiagnostics },
+                    spawn = { _, body -> body() },
+                    sleepMs = {},
+                    elapsedMs = { 0L },
+                    settleDelayMs = 0L,
+                )
+            }
+            launch("first session line")
+            launch("second session line")
+            val sessions = VoxDeckSpeechBridgeInjector.wineAccessSessionLogFiles(prefix)
+            assertEquals(2, sessions.size)
+            assertTrue(sessions[0].readText().contains("first session line"))
+            assertFalse(sessions[0].readText().contains("second session line"))
+            assertTrue(sessions[1].readText().contains("second session line"))
+            val latest = VoxDeckSpeechBridgeInjector.wineAccessDiagnosticFile(prefix).readText()
+            assertTrue(latest.contains("second session line"))
+            assertFalse("startup.log must show only the current session", latest.contains("first session line"))
         } finally {
             prefix.deleteRecursively()
         }

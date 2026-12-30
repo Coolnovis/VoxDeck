@@ -213,7 +213,16 @@ public abstract class ProcessHelper {
         return execWithOutputResult(command, envp, workingDir, includeStderr, timeoutSeconds).output;
     }
 
+    /** Receives each captured stdout/stderr line while the process is still running. */
+    public interface LineListener {
+        void onLine(String line);
+    }
+
     public static ExecResult execWithOutputResult(String command, String[] envp, File workingDir, boolean includeStderr, int timeoutSeconds) {
+        return execWithOutputResult(command, envp, workingDir, includeStderr, timeoutSeconds, null);
+    }
+
+    public static ExecResult execWithOutputResult(String command, String[] envp, File workingDir, boolean includeStderr, int timeoutSeconds, LineListener listener) {
         StringBuilder output = new StringBuilder();
         final StringBuilder stdoutBuf = new StringBuilder();
         final StringBuilder stderrBuf = new StringBuilder();
@@ -244,7 +253,15 @@ public abstract class ProcessHelper {
             stdoutDrainer = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(stdoutStream))) {
                     String l;
-                    while ((l = r.readLine()) != null) stdoutBuf.append(l).append("\n");
+                    while ((l = r.readLine()) != null) {
+                        stdoutBuf.append(l).append("\n");
+                        if (listener != null) {
+                            try {
+                                listener.onLine(l);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
                 } catch (IOException ignored) {}
             }, "stdout-drainer");
             stdoutDrainer.setDaemon(true);
@@ -255,7 +272,15 @@ public abstract class ProcessHelper {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(stderrStream))) {
                     String l;
                     while ((l = r.readLine()) != null) {
-                        if (includeStderr) stderrBuf.append(l).append("\n");
+                        if (includeStderr) {
+                            stderrBuf.append(l).append("\n");
+                            if (listener != null) {
+                                try {
+                                    listener.onLine(l);
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
                     }
                 } catch (IOException ignored) {}
             }, "stderr-drainer");

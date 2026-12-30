@@ -22,6 +22,18 @@ public final class ContainerFiles {
         return writeMarker(new File(new File(new File(upper, ContainerOverlay.OVERLAY_DIR), ContainerOverlay.OPAQUE_DIR), normalize(relPathUnderWine)));
     }
 
+    /**
+     * Clears overlay whiteout and opaque markers for dosdevices after a guest (for example an
+     * uninstaller) deleted the folder or its drive links through the overlay. The next launch
+     * recreates the folder and its links, then marks the folder opaque again.
+     */
+    public static void resetDosdevicesOverlay(Container container) {
+        if (container == null || !container.isOverlay()) return;
+        File overlayDir = new File(upperDir(container), ContainerOverlay.OVERLAY_DIR);
+        deleteRecursively(new File(new File(overlayDir, ContainerOverlay.WHITEOUT_DIR), DOSDEVICES));
+        deleteRecursively(new File(new File(overlayDir, ContainerOverlay.OPAQUE_DIR), DOSDEVICES));
+    }
+
     public static boolean isAppManaged(String relPathUnderWine) {
         String rel = normalize(relPathUnderWine);
         for (String managed : APP_MANAGED_FILES) {

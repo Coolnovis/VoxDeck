@@ -51,7 +51,7 @@ Built as an accessibility-focused fork of [GameNative](https://github.com/utkars
 ## Credits & Licenses
 
 - **VoxDeck** is licensed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), derived from [utkarshdalal/GameNative](https://github.com/utkarshdalal/GameNative) (GPL-3.0).
-- **Windows Accessibility Bridge** (`native/wine-access-android/`) incorporates and adapts code from Stormux [wine-access](https://git.stormux.org/storm/wine-access) under **LGPL-2.1** (see `native/wine-access-android/LICENSE`).
+- **Windows Accessibility Bridge** (`native/wine-access-android/`) incorporates and adapts code from Stormux [wine-access](https://git.stormux.org/storm/wine-access) at commit `f9aa0dabed8c30136799fa56b2e4ac936b1bb4db` under **LGPL-2.1** (see `native/wine-access-android/LICENSE`); the VoxDeck patch, rebuild scripts and binary hashes are in `tools/wine-access/` (see `tools/wine-access/README.md`).
 - **Game Catalogs & Community Data:**
   - [Stormux Audiogame Manager](https://git.stormux.org/storm/audiogame-manager)
   - [Stormux Linux Game Manager](https://git.stormux.org/storm/linux-game-manager)
