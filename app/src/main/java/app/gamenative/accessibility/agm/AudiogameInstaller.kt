@@ -33,6 +33,7 @@ object AudiogameInstaller {
     )
 
     private const val SPEECH_ASSET_ROOT = "voxdeck/speech-bridge"
+    private const val BASS_SHIM_ASSET = "voxdeck/bass-fix/x64/bass.dll"
 
     fun gamesRootDir(context: Context, collectionDirName: String = "Audiogames"): File {
         // Store games on internal ext4/f2fs storage instead of FUSE /storage/emulated/0
@@ -254,6 +255,8 @@ object AudiogameInstaller {
                     targetDir.absolutePath,
                 )
             }
+            // Swap the game's own x64 BASS DLL for VoxDeck's update-retry shim when the recipe opts in.
+            applyRecipeAudioFix(context, targetDir, recipe)
 
             // Record the preferred launcher executable relative path for multi-EXE games.
             resolveAndWriteLauncherHint(targetDir, recipe)
@@ -977,5 +980,71 @@ object AudiogameInstaller {
             }
         }
         return patched
+    }
+
+    /**
+     * Applies recipe-flagged audio fixes. For now this is the BASS update retry shim: games that
+     * bundle sound_lib call BASS_ChannelUpdate while BASS's automatic update thread is updating the
+     * same stream, which fails with error 14 (BASS_ERROR_ALREADY) on PulseAudio.
+     */
+    fun applyRecipeAudioFix(context: Context, gameDir: File, recipe: AudiogameRecipe): Int {
+        if (!recipe.bassUpdateRetry) return 0
+        return patchBassUpdateDll(context, gameDir)
+    }
+
+    /**
+     * Replaces the game's own 64-bit sound_lib `bass.dll` with VoxDeck's small shim and keeps the
+     * original beside it as `bass_real.dll`. The shim forwards every BASS export to that original
+     * and retries `BASS_ChannelUpdate` on error 14. No BASS code is redistributed.
+     */
+    fun patchBassUpdateDll(context: Context, gameDir: File): Int {
+        if (!gameDir.isDirectory) return 0
+        val wrapper = try {
+            context.assets.open(BASS_SHIM_ASSET).use { it.readBytes() }
+        } catch (e: Exception) {
+            Timber.w(e, "[VoxDeckAGM] Could not read %s", BASS_SHIM_ASSET)
+            return 0
+        }
+        var patched = 0
+        for (file in gameDir.walkTopDown().maxDepth(7).filter { it.isFile }) {
+            if (!file.name.equals("bass.dll", ignoreCase = true)) continue
+            val parent = file.parentFile?.absolutePath?.replace('\\', '/')?.lowercase() ?: continue
+            if (!parent.endsWith("/sound_lib/lib/x64")) continue
+            if (patchBassUpdateDllFile(file, wrapper)) patched++
+        }
+        return patched
+    }
+
+    internal fun patchBassUpdateDllFile(file: File, wrapper: ByteArray): Boolean {
+        if (!file.isFile) return false
+        val dir = file.parentFile ?: return false
+        return try {
+            val current = file.readBytes()
+            if (current.contentEquals(wrapper)) return false
+            // Only swap the game's 64-bit BASS; leave 32-bit files alone.
+            if (isPe64Bit(file) != true) return false
+            val real = File(dir, "bass_real.dll")
+            if (!real.isFile || !real.readBytes().contentEquals(current)) {
+                val realTemp = File(dir, ".bass_real.dll.voxdeck.tmp")
+                try {
+                    realTemp.writeBytes(current)
+                    if (!realTemp.renameTo(real)) real.writeBytes(current)
+                } finally {
+                    realTemp.delete()
+                }
+            }
+            val temp = File(dir, ".bass.dll.voxdeck.tmp")
+            try {
+                temp.writeBytes(wrapper)
+                if (!temp.renameTo(file)) file.writeBytes(wrapper)
+            } finally {
+                temp.delete()
+            }
+            Timber.i("[VoxDeckAGM] Patched %s with %s", file.absolutePath, BASS_SHIM_ASSET)
+            true
+        } catch (e: Exception) {
+            Timber.w(e, "[VoxDeckAGM] Could not patch BASS DLL %s", file.absolutePath)
+            false
+        }
     }
 }

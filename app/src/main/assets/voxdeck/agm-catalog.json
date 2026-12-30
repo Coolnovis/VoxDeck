@@ -2979,7 +2979,7 @@
       "winetricks": [],
       "usesSapi": false,
       "usesTolkOrNvda": true,
-      "audioWorkaround": "alsa",
+      "bassUpdateRetry": true,
       "notes": "RS Games"
     },
     {

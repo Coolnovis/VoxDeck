@@ -78,7 +78,7 @@ class AudiogameCatalogTest {
     }
 
     @Test
-    fun `RS Games recipe uses the portable ZIP and speech patch`() {
+    fun `RS Games recipe uses the portable ZIP, speech patch and BASS update retry`() {
         val raw = File("src/main/assets/voxdeck/agm-catalog.json").readText()
         val recipe = AudiogameCatalog.parseJson(raw).first { it.id == "rs-games" }
         assertEquals("zip", recipe.installType)
@@ -87,9 +87,9 @@ class AudiogameCatalogTest {
         assertTrue(recipe.winetricks.isEmpty())
         assertTrue(recipe.usesTolkOrNvda)
         assertFalse(recipe.usesSapi)
-        assertEquals("alsa", recipe.audioWorkaround)
+        assertTrue(recipe.bassUpdateRetry)
         val all = AudiogameCatalog.parseJson(raw)
-        assertTrue(all.filter { it.id != "rs-games" }.all { it.audioWorkaround.isEmpty() })
+        assertTrue(all.filter { it.id != "rs-games" }.all { !it.bassUpdateRetry })
     }
 
     @Test

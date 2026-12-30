@@ -2677,15 +2677,7 @@ fun XServerScreen(
                                 )
                             }
 
-                            val launchAudioDriver = app.gamenative.accessibility.agm.AudiogameAudioWorkaround.audioDriverForLaunch(
-                                context,
-                                container,
-                                xServerState.value.audioDriver,
-                            )
-                            if (launchAudioDriver != xServerState.value.audioDriver) {
-                                xServerState.value = xServerState.value.copy(audioDriver = launchAudioDriver)
-                            }
-                            changeWineAudioDriver(launchAudioDriver, container, ImageFs.find(context))
+                            changeWineAudioDriver(xServerState.value.audioDriver, container, ImageFs.find(context))
                             setImagefsContainerVariant(context, container)
                             PluviaApp.xEnvironment = setupXEnvironment(
                                 context,
