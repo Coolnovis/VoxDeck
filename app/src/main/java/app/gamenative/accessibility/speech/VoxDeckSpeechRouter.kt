@@ -17,6 +17,9 @@ import io.github.aaron_gh.sandfly.speech.ISpeechControl as SandFlySpeechControl
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
@@ -48,6 +51,15 @@ internal fun resolveEffectiveTtsPitch(
 ): Float {
     val base = if (useSystemTtsSettings) systemPitch else customPitch
     return (base * utteranceRelativePitch).coerceIn(0.25f, 4.0f)
+}
+
+/** Conservative time for an important announcement to finish at [rate], with a short tail buffer. */
+internal fun estimateAnnouncementDurationMs(text: String, rate: Float = 1.0f): Long {
+    val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    if (words == 0) return 0L
+    val base = 1_500L + words.toLong() * 450L
+    val speed = rate.coerceIn(0.25f, 4.0f)
+    return (base / speed).toLong().coerceIn(1_500L, 180_000L)
 }
 
 /**
@@ -270,6 +282,9 @@ object VoxDeckSpeechRouter {
 
     @Volatile
     var speechVolume: Float = 1.0f
+
+    @Volatile
+    private var importantAnnouncementActive: Boolean = false
 
     private val history = CopyOnWriteArrayList<String>()
     private val coalescer = SandFlySpeechCoalescer()
@@ -724,6 +739,8 @@ object VoxDeckSpeechRouter {
 
     fun isTtsReady(): Boolean = ttsReady && tts != null
 
+    fun isImportantAnnouncementActive(): Boolean = importantAnnouncementActive
+
     fun lastSpoken(): String? = history.lastOrNull()
 
     fun recentHistory(): List<String> = history.toList()
@@ -738,6 +755,7 @@ object VoxDeckSpeechRouter {
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
+        if (importantAnnouncementActive) return
 
         if (recordHistory) {
             history.add(cleaned)
@@ -881,9 +899,59 @@ object VoxDeckSpeechRouter {
         speak(text = text, interrupt = true, recordHistory = false)
     }
 
+    /**
+     * Speaks an announcement that must not be interrupted, waits for an estimated speech duration,
+     * and drops other VoxDeck speech while it is active. Callers should not navigate or change
+     * screens until this returns.
+     */
+    suspend fun announceAndWait(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        if (activeBackend() == ActiveBackend.NONE) {
+            withContext(Dispatchers.Main.immediate) { announce(cleaned) }
+            return
+        }
+        val rate = when {
+            !useSystemTtsSettings -> speechRate
+            preferredBackend == PreferredBackend.ANDROID_TTS || !hasConnectedScreenReader() -> readSystemTtsRate()
+            else -> 1.0f
+        }
+        importantAnnouncementActive = true
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                coalescer.clearPending()
+                mainHandler.removeCallbacks(flushRunnable)
+                speakImportantNow(cleaned)
+            }
+            delay(estimateAnnouncementDurationMs(cleaned, rate))
+        } finally {
+            importantAnnouncementActive = false
+        }
+    }
+
+    private fun speakImportantNow(cleaned: String) {
+        if (preferredBackend == PreferredBackend.ANDROID_TTS && speakViaAndroidTts(cleaned, true, 1.0f, 1.0f)) {
+            return
+        }
+        if (hasConnectedScreenReader()) {
+            val srRate = (if (useSystemTtsSettings) 1.0f else speechRate).coerceIn(0.25f, 4.0f)
+            val srPitch = (if (useSystemTtsSettings) 1.0f else speechPitch).coerceIn(0.25f, 4.0f)
+            val utterance = SandFlySpeechCoalescer.PendingUtterance(
+                text = cleaned,
+                interrupt = true,
+                rate = srRate,
+                pitch = srPitch,
+                volume = speechVolume.coerceIn(0.0f, 1.0f),
+            )
+            if (deliverToScreenReader(utterance)) return
+        }
+        speakViaAndroidTts(cleaned, true, 1.0f, 1.0f)
+    }
+
     fun repeatLast() {
         val last = lastSpoken()
         if (last != null) {
+            if (importantAnnouncementActive) return
             speak(text = last, interrupt = true, recordHistory = false)
         } else {
             announce("No recent game speech")

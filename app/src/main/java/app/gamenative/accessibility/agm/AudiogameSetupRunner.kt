@@ -29,6 +29,22 @@ object AudiogameSetupRunner {
     /** How much of an installer to scan for its toolkit's name. Both names sit near the start. */
     private const val SIGNATURE_SCAN_BYTES = 4 * 1024 * 1024
 
+    /** Container extra marking a launch that runs a silent installer until its process ends. */
+    private const val EXTRA_SILENT_INSTALL_SESSION = "silentInstallSession"
+
+    fun isSilentInstallSession(container: Container): Boolean =
+        container.getExtra(EXTRA_SILENT_INSTALL_SESSION, "").trim().equals("true", ignoreCase = true)
+
+    private fun updateSilentInstallSession(container: Container, active: Boolean): Boolean {
+        if (isSilentInstallSession(container) == active) return false
+        container.putExtra(EXTRA_SILENT_INSTALL_SESSION, if (active) "true" else null)
+        return true
+    }
+
+    private fun clearSilentInstallSessionData(container: Container) {
+        if (updateSilentInstallSession(container, false)) container.saveData()
+    }
+
     /**
      * Updates [container] for this launch and returns a sentence to announce, or null when the
      * game isn't an installer-based Audiogame Manager game or nothing needed changing.
@@ -41,10 +57,22 @@ object AudiogameSetupRunner {
     }
 
     private fun prepare(context: Context, container: Container): String? {
-        val gameDir = ContainerUtils.getADrivePath(container.drives)?.let(::File) ?: return null
-        if (!gameDir.isDirectory || !AudiogameInstaller.isAudiogameFolder(context, gameDir.absolutePath)) return null
-        val recipe = AudiogameCatalog.load(context).firstOrNull { it.id == gameDir.name } ?: return null
-        if (recipe.installType != "installer_exe") return null
+        val gameDir = ContainerUtils.getADrivePath(container.drives)?.let(::File) ?: run {
+            clearSilentInstallSessionData(container)
+            return null
+        }
+        if (!gameDir.isDirectory || !AudiogameInstaller.isAudiogameFolder(context, gameDir.absolutePath)) {
+            clearSilentInstallSessionData(container)
+            return null
+        }
+        val recipe = AudiogameCatalog.load(context).firstOrNull { it.id == gameDir.name } ?: run {
+            clearSilentInstallSessionData(container)
+            return null
+        }
+        if (recipe.installType != "installer_exe") {
+            clearSilentInstallSessionData(container)
+            return null
+        }
 
         // Null when the "installer" was already unpacked at install time (the 7z
         // recipes): then there is nothing to run, only a game to point at.
@@ -62,8 +90,14 @@ object AudiogameSetupRunner {
         if (installer == null) {
             // Unpacked at install time: retarget only a container that is unset or
             // already points at the game; leave a user's own choice alone.
-            if (current.isNotEmpty() && !pointsAtGame) return null
-        } else if (!pointsAtInstaller && !pointsAtGame) return null
+            if (current.isNotEmpty() && !pointsAtGame) {
+                clearSilentInstallSessionData(container)
+                return null
+            }
+        } else if (!pointsAtInstaller && !pointsAtGame) {
+            clearSilentInstallSessionData(container)
+            return null
+        }
 
         val silentMarker = silentAttemptMarker(gameDir)
         val installed = findInstalledGame(container, gameDir, recipe, installer)
@@ -74,7 +108,8 @@ object AudiogameSetupRunner {
             // nvdaControllerClient/Tolk DLLs were never swapped for VoxDeck's speech bridge, and
             // a DLL beside the game wins over the bridge in system32. Swap them in its own folder.
             installed.hostFile.parentFile?.let { AudiogameInstaller.patchBundledSpeechDlls(context, it) }
-            if (container.executablePath != installed.exePath || container.execArgs.isNotEmpty()) {
+            val sessionChanged = updateSilentInstallSession(container, false)
+            if (container.executablePath != installed.exePath || container.execArgs.isNotEmpty() || sessionChanged) {
                 container.executablePath = installed.exePath
                 container.execArgs = ""
                 container.saveData()
@@ -84,8 +119,12 @@ object AudiogameSetupRunner {
             return null
         }
 
-        val inst = installer ?: return null
+        val inst = installer ?: run {
+            clearSilentInstallSessionData(container)
+            return null
+        }
         val args = silentArgsFor(recipe, inst) ?: run {
+            clearSilentInstallSessionData(container)
             Timber.i("[VoxDeckAGM] No known silent switches for %s; running its installer normally", recipe.id)
             return null
         }
@@ -94,6 +133,7 @@ object AudiogameSetupRunner {
         // so its setup wizard can be read with Wine Access and completed by the player.
         if (shouldFallbackToInteractiveInstall(args, container.execArgs, silentMarker.isFile)) {
             runCatching { silentMarker.writeText("interactive\n") }
+            updateSilentInstallSession(container, false)
             container.executablePath = inst.name
             container.execArgs = ""
             container.saveData()
@@ -102,6 +142,7 @@ object AudiogameSetupRunner {
                 "${recipe.name} again to start the game."
         }
         runCatching { silentMarker.writeText("silent\n") }
+        updateSilentInstallSession(container, true)
         container.executablePath = inst.name
         container.execArgs = args
         container.saveData()

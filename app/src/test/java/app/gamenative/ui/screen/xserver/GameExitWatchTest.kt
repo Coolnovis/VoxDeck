@@ -54,4 +54,21 @@ class GameExitWatchTest {
     fun blankTargetNeverCompletes() {
         assertFalse(isGameExitComplete(cityWithWineAccessHelpers, ""))
     }
+
+    @Test
+    fun silentInstallerIsSeenByLoaderOrInnoTempProcess() {
+        assertTrue(silentInstallerHasStarted(cityWithWineAccessHelpers + "cod_setup.exe", "C:\\cod_setup.exe"))
+        assertTrue(silentInstallerHasStarted(cityWithWineAccessHelpers + "COD_SETUP.TMP", "cod_setup.exe"))
+        assertFalse(silentInstallerHasStarted(cityWithWineAccessHelpers + "unrelated.exe", "cod_setup.exe"))
+        assertFalse(silentInstallerHasStarted(cityWithWineAccessHelpers, ""))
+    }
+
+    @Test
+    fun silentInstallerExitWaitsForLoaderAndTempProcessToEnd() {
+        val setup = "C:\\cod_setup.exe"
+        assertFalse(isSilentInstallerExitComplete(cityWithWineAccessHelpers + "cod_setup.exe", setup))
+        assertFalse(isSilentInstallerExitComplete(cityWithWineAccessHelpers + "cod_setup.tmp", setup))
+        // The launcher screen no longer sticks while unrelated Wine/TApplication helpers stay alive.
+        assertTrue(isSilentInstallerExitComplete(cityWithWineAccessHelpers + "other-helper.exe", setup))
+    }
 }

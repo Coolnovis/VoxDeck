@@ -100,6 +100,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.gamenative.PluviaApp
 import app.gamenative.PrefManager
+import app.gamenative.accessibility.agm.AudiogameSetupRunner
 import app.gamenative.display.GamescopeInputSink
 import app.gamenative.display.GamescopePayload
 import app.gamenative.SteamBootstrap
@@ -326,6 +327,7 @@ private val windowActivity = WindowActivity()
 private const val EXIT_PROCESS_TIMEOUT_MS = 30_000L
 private const val EXIT_PROCESS_POLL_INTERVAL_MS = 1_000L
 private const val EXIT_PROCESS_RESPONSE_TIMEOUT_MS = 2_000L
+private const val SILENT_INSTALL_START_TIMEOUT_MS = 5 * 60_000L
 private const val QUICK_MENU_PROCESS_POLL_INTERVAL_MS = 2_000L
 private const val DEFAULT_FPS_LIMITER_MAX_HZ = 60
 private const val DEFAULT_FPS_LIMITER_TARGET_HZ = 60
@@ -566,6 +568,122 @@ internal fun isGameExitComplete(
     if (normalized.any { it == target }) return false
     val allowlist = buildEssentialProcessAllowlist(realSteam)
     return normalized.none { it !in allowlist }
+}
+
+/** The installer executable, or the `.tmp` inner process an Inno Setup loader starts. */
+internal fun isSilentInstallerProcess(name: String, targetExecutable: String): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    val normalized = normalizeProcessName(name)
+    return normalized == target || normalized.startsWith("$target.")
+}
+
+internal fun silentInstallerHasStarted(processNames: List<String>, targetExecutable: String): Boolean =
+    processNames.any { isSilentInstallerProcess(it, targetExecutable) }
+
+internal fun isSilentInstallerExitComplete(processNames: List<String>, targetExecutable: String): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    return processNames.none { isSilentInstallerProcess(it, target) }
+}
+
+/**
+ * Watches a silent installer by process name. Wine can keep helper and shell processes alive
+ * after setup ends, so the session closes as soon as the installer process itself is gone.
+ */
+private fun startSilentInstallerExitWatch(
+    winHandler: WinHandler,
+    ui: XServerScreenState,
+    appInfo: SteamApp?,
+    container: Container,
+    appId: String,
+    onExit: (onComplete: (() -> Unit)?) -> Unit,
+    navigateBack: () -> Unit,
+) {
+    if (ui.exitWatchJob?.isActive == true) return
+    val targetExecutable = extractExecutableBasename(container.executablePath)
+    if (targetExecutable.isEmpty()) return
+    Timber.i("Silent installer exit watch started for $targetExecutable")
+
+    ui.exitWatchJob = CoroutineScope(Dispatchers.IO).launch {
+        val previousListener = winHandler.getOnGetProcessInfoListener()
+        val lock = Any()
+        var pendingSnapshot: CompletableDeferred<List<ProcessInfo>?>? = null
+        var currentList = mutableListOf<ProcessInfo>()
+        var expectedCount = 0
+
+        val listener = OnGetProcessInfoListener { index, count, processInfo ->
+            previousListener?.onGetProcessInfo(index, count, processInfo)
+            synchronized(lock) {
+                val deferred = pendingSnapshot ?: return@synchronized
+                if (count == 0 && processInfo == null) {
+                    if (!deferred.isCompleted) deferred.complete(null)
+                    return@synchronized
+                }
+                if (index == 0) {
+                    currentList = mutableListOf()
+                    expectedCount = count
+                }
+                if (processInfo != null) {
+                    currentList.add(processInfo)
+                }
+                if (currentList.size >= expectedCount && !deferred.isCompleted) {
+                    deferred.complete(currentList.toList())
+                }
+            }
+        }
+
+        winHandler.setOnGetProcessInfoListener(listener)
+        try {
+            var sawInstaller = false
+            val waitStart = System.currentTimeMillis()
+            while (true) {
+                val deferred = CompletableDeferred<List<ProcessInfo>?>()
+                synchronized(lock) {
+                    pendingSnapshot = deferred
+                }
+                winHandler.listProcesses()
+                val snapshot = withTimeoutOrNull(EXIT_PROCESS_RESPONSE_TIMEOUT_MS) {
+                    deferred.await()
+                }
+                if (snapshot != null) {
+                    val processNames = snapshot.map { it.name }
+                    if (!sawInstaller && silentInstallerHasStarted(processNames, targetExecutable)) {
+                        sawInstaller = true
+                        Timber.i("Silent installer running for %s (%d processes)", targetExecutable, snapshot.size)
+                    }
+                    if (sawInstaller && isSilentInstallerExitComplete(processNames, targetExecutable)) {
+                        Timber.i("Silent installer process ended; closing container")
+                        withContext(Dispatchers.Main) {
+                            exit(
+                                winHandler,
+                                ui.frameRating,
+                                appInfo,
+                                container,
+                                appId,
+                                onExit,
+                                navigateBack,
+                                "processes_exited",
+                            )
+                        }
+                        return@launch
+                    }
+                } else if (sawInstaller) {
+                    Timber.w("Silent installer exit watch: no process snapshot within ${EXIT_PROCESS_RESPONSE_TIMEOUT_MS}ms")
+                }
+                if (!sawInstaller && System.currentTimeMillis() - waitStart > SILENT_INSTALL_START_TIMEOUT_MS) {
+                    Timber.w("Silent installer exit watch did not see $targetExecutable start")
+                    return@launch
+                }
+                delay(EXIT_PROCESS_POLL_INTERVAL_MS)
+            }
+        } finally {
+            winHandler.setOnGetProcessInfoListener(previousListener)
+            synchronized(lock) {
+                pendingSnapshot = null
+            }
+        }
+    }
 }
 
 @Composable
@@ -2489,6 +2607,17 @@ fun XServerScreen(
                             refreshFrameRatingTracking("map-window")
                             ui.win32AppWorkarounds?.applyWindowWorkarounds(window)
                             onWindowMapped?.invoke(context, window)
+                            if (AudiogameSetupRunner.isSilentInstallSession(container)) {
+                                startSilentInstallerExitWatch(
+                                    getxServer().winHandler,
+                                    ui,
+                                    currentAppInfo,
+                                    container,
+                                    appId,
+                                    onExit,
+                                    navigateBack,
+                                )
+                            }
                         }
 
                         override fun onUnmapWindow(window: Window) {
@@ -2503,7 +2632,19 @@ fun XServerScreen(
                                         "\n\tchildrenSize: ${window.children.size}",
                             )
                             refreshFrameRatingTracking("unmap-window")
-                            startExitWatchForUnmappedGameWindow(window)
+                            if (AudiogameSetupRunner.isSilentInstallSession(container)) {
+                                startSilentInstallerExitWatch(
+                                    getxServer().winHandler,
+                                    ui,
+                                    currentAppInfo,
+                                    container,
+                                    appId,
+                                    onExit,
+                                    navigateBack,
+                                )
+                            } else {
+                                startExitWatchForUnmappedGameWindow(window)
+                            }
                             onWindowUnmapped?.invoke(window)
                         }
 
