@@ -29,9 +29,10 @@ forwarded by `bass_exports.def` to `bass_real.dll`, which is the game's own DLL
 kept beside the shim. The list matches the 105 exports of the bundled x64 BASS
 2.4.16.7.
 
-`AudiogameInstaller.patchBassUpdateDll()` swaps the files at install time and
-`AudiogameSetupRunner.prepareLaunch()` applies it again before every launch, so
-existing installs are patched without reinstalling. It only touches
+`AudiogameInstaller.applyRecipeAudioFix()` swaps the files once at game install,
+when the recipe opts in. The launch path does not touch the game's DLLs. To
+patch an existing install, reinstall the game, or launch it once on build 19,
+which still had the temporary per-launch patch. It only touches
 `sound_lib/lib/x64/bass.dll` in 64-bit PE form.
 
 ## Build

@@ -44,9 +44,6 @@ object AudiogameSetupRunner {
         val gameDir = ContainerUtils.getADrivePath(container.drives)?.let(::File) ?: return null
         if (!gameDir.isDirectory || !AudiogameInstaller.isAudiogameFolder(context, gameDir.absolutePath)) return null
         val recipe = AudiogameCatalog.load(context).firstOrNull { it.id == gameDir.name } ?: return null
-        // Recipe-flagged audio fixes (the BASS update retry shim) must be in place before launch,
-        // including for ZIP games installed before the recipe gained the flag.
-        runCatching { AudiogameInstaller.applyRecipeAudioFix(context, gameDir, recipe) }
         if (recipe.installType != "installer_exe") return null
 
         // Null when the "installer" was already unpacked at install time (the 7z
