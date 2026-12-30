@@ -2677,7 +2677,15 @@ fun XServerScreen(
                                 )
                             }
 
-                            changeWineAudioDriver(xServerState.value.audioDriver, container, ImageFs.find(context))
+                            val launchAudioDriver = app.gamenative.accessibility.agm.AudiogameAudioWorkaround.audioDriverForLaunch(
+                                context,
+                                container,
+                                xServerState.value.audioDriver,
+                            )
+                            if (launchAudioDriver != xServerState.value.audioDriver) {
+                                xServerState.value = xServerState.value.copy(audioDriver = launchAudioDriver)
+                            }
+                            changeWineAudioDriver(launchAudioDriver, container, ImageFs.find(context))
                             setImagefsContainerVariant(context, container)
                             PluviaApp.xEnvironment = setupXEnvironment(
                                 context,
@@ -7623,19 +7631,17 @@ private fun readLibraryNameFromExtractedDir(destinationDir: File): String? {
     }
 }
 private fun changeWineAudioDriver(audioDriver: String, container: Container, imageFs: ImageFs) {
-    if (audioDriver != container.getExtra("audioDriver")) {
-        val rootDir = imageFs.rootDir
-        val userRegFile = File(rootDir, ImageFs.WINEPREFIX + "/user.reg")
-        WineRegistryEditor(userRegFile).use { registryEditor ->
-            if (audioDriver == "alsa") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "alsa")
-            } else if (audioDriver == "pulseaudio") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "pulse")
-            } else if (audioDriver == "disabled") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "")
-            }
-        }
-        container.putExtra("audioDriver", audioDriver)
+    val rootDir = imageFs.rootDir
+    val userRegFile = File(rootDir, ImageFs.WINEPREFIX + "/user.reg")
+    try {
+        WineAudioDriver.syncRegistry(userRegFile, audioDriver)
+    } catch (e: Exception) {
+        Timber.w(e, "Failed to write Wine audio driver %s", audioDriver)
+    }
+    // The old extra was only a cache and caused hand-edited configs to be skipped. Clear it so
+    // containers stop carrying a second, stale audioDriver value.
+    if (container.getExtra("audioDriver").isNotEmpty()) {
+        container.putExtra("audioDriver", null)
         container.saveData()
     }
 }

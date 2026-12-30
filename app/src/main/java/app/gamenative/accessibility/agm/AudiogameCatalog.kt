@@ -17,6 +17,8 @@ data class AudiogameRecipe(
     val usesSapi: Boolean,
     val usesTolkOrNvda: Boolean,
     val notes: String,
+    /** Optional Wine audio driver override for this recipe; empty means no workaround. */
+    val audioWorkaround: String = "",
 ) {
     val hasDownload: Boolean get() = downloads.isNotEmpty()
     val isArchive: Boolean get() = installType == "zip" || installType == "7z" || installType == "archive"
@@ -76,6 +78,7 @@ object AudiogameCatalog {
                     usesSapi = obj.optBoolean("usesSapi", false),
                     usesTolkOrNvda = obj.optBoolean("usesTolkOrNvda", false),
                     notes = obj.optString("notes", ""),
+                    audioWorkaround = obj.optString("audioWorkaround", "").trim(),
                 ),
             )
         }

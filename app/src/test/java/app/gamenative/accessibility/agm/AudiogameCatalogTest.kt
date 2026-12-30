@@ -87,6 +87,9 @@ class AudiogameCatalogTest {
         assertTrue(recipe.winetricks.isEmpty())
         assertTrue(recipe.usesTolkOrNvda)
         assertFalse(recipe.usesSapi)
+        assertEquals("alsa", recipe.audioWorkaround)
+        val all = AudiogameCatalog.parseJson(raw)
+        assertTrue(all.filter { it.id != "rs-games" }.all { it.audioWorkaround.isEmpty() })
     }
 
     @Test
