@@ -1,0 +1,82 @@
+diff --git a/modules/gndrm-android/src/injector.rs b/modules/gndrm-android/src/injector.rs
+index b6e9608..01c1743 100644
+--- a/modules/gndrm-android/src/injector.rs
++++ b/modules/gndrm-android/src/injector.rs
+@@ -480,6 +480,14 @@ struct State {
+     gs_ime: Option<GamescopeInputMethod>,
+     /// Last serial gamescope's `done` event carried; commit must echo it.
+     gs_ime_serial: u32,
++    /// Modifier masks last sent with `zwp_virtual_keyboard_v1.modifiers` (XKB
++    /// masks: Shift 1<<0, Lock 1<<1, Control 1<<2, Mod1 1<<3, Mod2 1<<4,
++    /// Mod4 1<<6). wlroots marks virtual-keyboard key events `update_state =
++    /// false` and derives no modifiers from the key codes, and Xwayland 24.1.5+
++    /// takes the modifier state from wl_keyboard.modifiers alone: without this
++    /// request Ctrl/Shift/Alt never reach the game.
++    kbd_depressed: u32,
++    kbd_locked: u32,
+ }
+ 
+ impl Dispatch<wl_registry::WlRegistry, ()> for State {
+@@ -710,6 +718,8 @@ fn connect_and_run(
+         gs_ime_manager: None,
+         gs_ime: None,
+         gs_ime_serial: 0,
++        kbd_depressed: 0,
++        kbd_locked: 0,
+     };
+     event_queue
+         .roundtrip(&mut state)
+@@ -783,7 +793,7 @@ fn connect_and_run(
+                             | InputEvent::ReshadeDisable
+                     )
+                 {
+-                    apply(&state, ev);
++                    apply(&mut state, ev);
+                 }
+             }
+             Err(mpsc::RecvTimeoutError::Timeout) => {}
+@@ -823,7 +833,22 @@ fn connect_and_run(
+     }
+ }
+ 
+-fn apply(state: &State, ev: InputEvent) {
++/// The XKB modifier bit an evdev key code sets in the keymap gamescope
++/// compiles for the seat (the default "us" layout), and whether the key is a
++/// lock (toggled on press) instead of a held modifier.
++fn modifier_bit(code: i32) -> Option<(u32, bool)> {
++    match code {
++        42 | 54 => Some((1 << 0, false)),   // KEY_LEFTSHIFT, KEY_RIGHTSHIFT -> Shift
++        58 => Some((1 << 1, true)),         // KEY_CAPSLOCK -> lock Lock
++        29 | 97 => Some((1 << 2, false)),   // KEY_LEFTCTRL, KEY_RIGHTCTRL -> Control
++        56 | 100 => Some((1 << 3, false)),  // KEY_LEFTALT, KEY_RIGHTALT -> Mod1 (Alt)
++        69 => Some((1 << 4, true)),         // KEY_NUMLOCK -> lock Mod2
++        125 | 126 => Some((1 << 6, false)), // KEY_LEFTMETA, KEY_RIGHTMETA -> Mod4 (Super)
++        _ => None,
++    }
++}
++
++fn apply(state: &mut State, ev: InputEvent) {
+     let t = now_ms();
+     match ev {
+         InputEvent::PointerAbsolute(x, y, width, height) => {
+@@ -880,6 +905,20 @@ fn apply(state: &State, ev: InputEvent) {
+         InputEvent::Key(code, pressed) => {
+             if let Some(kbd) = &state.keyboard {
+                 kbd.key(t, code as u32, u32::from(pressed));
++                // Send the modifier request after the key, as a real keyboard's
++                // wl_keyboard.key is followed by wl_keyboard.modifiers.
++                if let Some((bit, lock)) = modifier_bit(code) {
++                    if lock {
++                        if pressed {
++                            state.kbd_locked ^= bit;
++                        }
++                    } else if pressed {
++                        state.kbd_depressed |= bit;
++                    } else {
++                        state.kbd_depressed &= !bit;
++                    }
++                    kbd.modifiers(state.kbd_depressed, 0, state.kbd_locked, 0);
++                }
+             }
+         }
+         InputEvent::Command { name, value } => apply_command(state, name, value),

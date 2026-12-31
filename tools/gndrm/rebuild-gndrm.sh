@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Rebuild VoxDeck's gndrm display daemon (libgamenative_drm.so) from source.
+# Rebuild VoxDeck's gndrm display daemon (libgamenative_drm.so and
+# libgamenative_drm_mali.so) from source.
 #
 # The script:
 #   1. clones https://github.com/GameNative/gamenative-drm.git at commit
 #      99d7ec0093e15d21538b92fe5424be100384b773;
-#   2. applies tools/gndrm/patches/0001-nativeGrabLayer.patch (one-shot layer
-#      copy for Read Screen on Gamescope);
+#   2. applies the VoxDeck patches under tools/gndrm/patches in filename order:
+#      0001-nativeGrabLayer.patch (one-shot layer copy for Read Screen on
+#      Gamescope) and 0002-virtual-keyboard-modifiers.patch (announces
+#      Ctrl/Shift/Alt to the Gamescope seat with zwp_virtual_keyboard_v1.modifiers);
 #   3. installs the pinned standalone workspace manifest (tools/gndrm/Cargo.toml)
-#      and lockfile (tools/gndrm/Cargo.lock) used by the Mali daemon rebuild;
+#      and lockfile (tools/gndrm/Cargo.lock) used by the daemon rebuild;
 #   4. builds modules/gndrm-android for aarch64-linux-android with Rust 1.101.0
 #      and NDK r27d (API 29 linker, 16 KB page alignment);
-#   5. checks the output hash, 16 KB alignment and nativeGrabLayer export, and
-#      optionally stages the library as both daemon names in the app;
+#   5. checks the output hash, 16 KB alignment and the nativeGrabLayer and
+#      nativeKey exports, and optionally stages the library as both daemon names
+#      in the app;
 #   6. verifies the two checked-in libraries (--verify-only).
 #
 # Usage: tools/gndrm/rebuild-gndrm.sh [options]
@@ -33,15 +37,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/tools/gndrm"
-PATCH="$HERE/patches/0001-nativeGrabLayer.patch"
+PATCH_DIR="$HERE/patches"
 MANIFEST="$HERE/Cargo.toml"
 LOCK="$HERE/Cargo.lock"
 REPO_URL="https://github.com/GameNative/gamenative-drm.git"
 COMMIT="99d7ec0093e15d21538b92fe5424be100384b773"
-EXPECTED_SHA256="0cf196435838b5ecaade13cdb4af976a7461e8a16cf8ebaf0641809baa66d73d"
-EXPECTED_SIZE=828384
+EXPECTED_SHA256="14dc080217491092b09466fbdc4daabd1e91ce331e6f9eb363a590c88cc34125"
+EXPECTED_SIZE=828688
 JNI_EXPORT_COUNT=22
-JNI_SYMBOL="Java_app_gamenative_display_GameNativeDrm_nativeGrabLayer"
+JNI_SYMBOLS=(
+    Java_app_gamenative_display_GameNativeDrm_nativeGrabLayer
+    Java_app_gamenative_display_GameNativeDrm_nativeKey
+)
 LIB_DIR="$ROOT/app/src/main/jniLibs/arm64-v8a"
 LIB_NAMES=(libgamenative_drm.so libgamenative_drm_mali.so)
 
@@ -77,10 +84,12 @@ check_alignment() {
 }
 
 check_symbols() {
-    local so="$1" count
-    readelf --dyn-syms -W "$so" \
-        | awk -v want="$JNI_SYMBOL" '$NF == want { found = 1 } END { exit !found }' \
-        || die "$so does not export $JNI_SYMBOL"
+    local so="$1" count symbol
+    for symbol in "${JNI_SYMBOLS[@]}"; do
+        readelf --dyn-syms -W "$so" \
+            | awk -v want="$symbol" '$NF == want { found = 1 } END { exit !found }' \
+            || die "$so does not export $symbol"
+    done
     count=$(readelf --dyn-syms -W "$so" \
         | awk '$NF ~ /^Java_app_gamenative_display_GameNativeDrm_/ { n++ } END { print n + 0 }')
     [[ "$count" == "$JNI_EXPORT_COUNT" ]] \
@@ -127,9 +136,12 @@ if (( VERIFY_ONLY )); then
 fi
 
 for cmd in git cargo rustc readelf sha256sum stat; do need_cmd "$cmd"; done
-[[ -f "$PATCH" ]] || die "patch not found: $PATCH"
 [[ -f "$MANIFEST" ]] || die "pinned manifest not found: $MANIFEST"
 [[ -f "$LOCK" ]] || die "pinned lockfile not found: $LOCK"
+shopt -s nullglob
+PATCHES=("$PATCH_DIR"/*.patch)
+shopt -u nullglob
+(( ${#PATCHES[@]} > 0 )) || die "no patches found in $PATCH_DIR"
 
 NDK="${ANDROID_NDK_HOME:-}"
 if [[ -z "$NDK" ]]; then
@@ -168,9 +180,11 @@ git -C "$SRC" checkout -q "$COMMIT"
 actual_commit="$(git -C "$SRC" rev-parse HEAD)"
 [[ "$actual_commit" == "$COMMIT" ]] || die "checked out $actual_commit, expected $COMMIT"
 
-log "applying $PATCH"
-git -C "$SRC" apply --check "$PATCH"
-git -C "$SRC" apply "$PATCH"
+for patch in "${PATCHES[@]}"; do
+    log "applying $patch"
+    git -C "$SRC" apply --check "$patch"
+    git -C "$SRC" apply "$patch"
+done
 install -m 0644 "$MANIFEST" "$SRC/Cargo.toml"
 install -m 0644 "$LOCK" "$SRC/Cargo.lock"
 
