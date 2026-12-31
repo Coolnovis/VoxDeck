@@ -1922,6 +1922,7 @@ fun XServerScreen(
         Timber.i("onActivityDestroyed")
         exit(ui.xServerView!!.getxServer().winHandler, ui.frameRating, currentAppInfo, container, appId, onExit, navigateBack, "activity_destroyed")
     }
+    val modifierKeySynth = remember { ModifierKeySynth() }
     val onKeyEvent: (AndroidEvent.KeyEvent) -> Boolean = {
         val isKeyboard = Keyboard.isKeyboardDevice(it.event.device)
         val isPhysicalKeyboard = isKeyboard && it.event.device?.isVirtual != true
@@ -2011,10 +2012,12 @@ fun XServerScreen(
                         openMenu = { ui.showVoxDeckMenu = true },
                     )
                 } else {
-                    if (it.event.device?.isVirtual == true) {
-                        handled = ui.keyboard?.onVirtualKeyEvent(it.event) == true
-                    } else {
-                        handled = ui.keyboard?.onKeyEvent(it.event) == true
+                    val keyboard = ui.keyboard
+                    val keyEvent = it.event
+                    if (keyEvent.device?.isVirtual == true) {
+                        handled = keyboard?.onVirtualKeyEvent(keyEvent) == true
+                    } else if (keyboard != null) {
+                        handled = modifierKeySynth.dispatch(keyEvent) { ev -> keyboard.onKeyEvent(ev) }
                     }
                 }
             }
