@@ -158,6 +158,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
     // Runs after each guest launch, with the guest's own wine already spawned.
     private Runnable onGuestStarted;
     public void setOnGuestStarted(Runnable r) { this.onGuestStarted = r; }
+    public void addOnGuestStarted(Runnable r) { super.addOnGuestStarted(r); }
+    @Override protected void notifyGuestStarted() { super.notifyGuestStarted(); }
     @Override
     public void start() {
         synchronized (lock) {
@@ -174,6 +176,7 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
             Log.d("BionicProgramLauncherComponent", "Process " + pid + " started");
             SteamService.setKeepAlive(true);
             if (pid != -1 && onGuestStarted != null) onGuestStarted.run();
+            if (pid != -1) notifyGuestStarted();
         }
     }
 
@@ -1110,10 +1113,19 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
     }
 
     public String execShellCommand(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResult(command, includeStderr, extraEnv, unsetEnv).output;
+    }
+
+    public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResultStreaming(command, includeStderr, extraEnv, unsetEnv, null);
+    }
+
+    @Override
+    public ProcessHelper.ExecResult execShellCommandResultStreaming(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv, ProcessHelper.LineListener listener) {
         Context context = environment.getContext();
         ImageFs imageFs = ImageFs.find(context);
         EnvVars envVars = buildShellEnvVars(extraEnv, unsetEnv);
-        if (envVars == null) return "";
+        if (envVars == null) return new ProcessHelper.ExecResult(-1, "");
         String winePath = imageFs.getWinePath() + "/bin";
         String emulator = container.getEmulator();
 
@@ -1126,8 +1138,8 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         }
 
         Log.d("BionicProgramLauncherComponent", "Shell command is " + finalCommand);
-        return ProcessHelper.execWithOutput(finalCommand, envVars.toStringArray(),
-                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr);
+        return ProcessHelper.execWithOutputResult(finalCommand, envVars.toStringArray(),
+                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr, -1, listener);
     }
 
     public EnvVars buildShellEnvVars(EnvVars extraEnv, String[] unsetEnv) {
@@ -1143,7 +1155,11 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
 
         envVars.put("HOME", imageFs.home_path);
         envVars.put("USER", ImageFs.USER);
-        envVars.put("TMPDIR", imageFs.getRootDir().getPath() + "/tmp");
+        // Shell-launched Wine helpers (Wine Access, gn-activate, ...) must see the same X11/Wine
+        // runtime environment as the guest. Without these, winex11.drv initializes its spawned
+        // explorer with no fontconfig, a foreign Vulkan layer set and no X11 GLX override, and the
+        // helper exits with nodrv_CreateWindow "The explorer process failed to start.".
+        envVars.put("TMPDIR", rootDir.getPath() + "/usr/tmp");
         envVars.put("DISPLAY", ":0");
 
         String winePath = imageFs.getWinePath() + "/bin";
@@ -1157,6 +1173,23 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         if (BuildConfig.MODERN_ANDROID) ldLibraryPath += ":" + imageFs.getWinePath() + "/lib";
         envVars.put("LD_LIBRARY_PATH", ldLibraryPath);
         envVars.put("ANDROID_SYSVSHM_SERVER", rootDir.getPath() + UnixSocketConfig.SYSVSHM_SERVER_PATH);
+        envVars.put("FONTCONFIG_PATH", rootDir.getPath() + "/usr/etc/fonts");
+        envVars.put("XDG_DATA_DIRS", rootDir.getPath() + "/usr/share");
+        envVars.put("XDG_CONFIG_DIRS", rootDir.getPath() + "/usr/etc/xdg");
+        envVars.put("GST_PLUGIN_PATH", rootDir.getPath() + "/usr/lib/gstreamer-1.0");
+        envVars.put("VK_LAYER_PATH", rootDir.getPath() + "/usr/share/vulkan/implicit_layer.d" + ":" + rootDir.getPath() + "/usr/share/vulkan/explicit_layer.d");
+        envVars.put("ENABLE_UTIL_LAYER", "1");
+        envVars.put("GST_PLUGIN_FEATURE_RANK", "ximagesink:3000");
+        envVars.put("ALSA_CONFIG_PATH", rootDir.getPath() + "/usr/share/alsa/alsa.conf" + ":" + rootDir.getPath() + "/usr/etc/alsa/conf.d/android_aserver.conf");
+        envVars.put("ALSA_PLUGIN_DIR", rootDir.getPath() + "/usr/lib/alsa-lib");
+        envVars.put("OPENSSL_CONF", rootDir.getPath() + "/usr/etc/tls/openssl.cnf");
+        envVars.put("SSL_CERT_FILE", rootDir.getPath() + "/usr/etc/tls/cert.pem");
+        envVars.put("SSL_CERT_DIR", rootDir.getPath() + "/usr/etc/tls/certs");
+        envVars.put("WINE_ADDITIONAL_CERTS_DIR", rootDir.getPath() + "/usr/etc/tls/cert.pem");
+        envVars.put("WINE_X11FORCEGLX", "1");
+        envVars.put("WINE_GST_NO_GL", "1");
+        envVars.put("WINE_NEW_NDIS", "1");
+        envVars.put("SDL_LINUX_JOYSTICK_CLASSIC", "1");
         envVars.put("WINE_NO_DUPLICATE_EXPLORER", "1");
         envVars.put("PREFIX", rootDir.getPath() + "/usr");
         envVars.put("WINE_DISABLE_FULLSCREEN_HACK", "1");
@@ -1179,6 +1212,21 @@ public class BionicProgramLauncherComponent extends GuestProgramLauncherComponen
         catch (IllegalStateException e) {
             Log.e("BionicProgramLauncherComponent", e.getMessage());
             return null;
+        }
+        // Gamescope's Xwayland only accepts the full filesystem socket path; plain ":0" cannot
+        // connect there (see the A20 gamescope patch). The game itself is launched through
+        // gamescope, which sets this for its child, but shell-launched Wine helpers (Wine Access,
+        // gn-activate) run outside that wrapper and need the same display address.
+        if (isGamescopeMode()) {
+            // The Wine Access helper is a Wine process like the guest: it must see the same
+            // gamescope session Vulkan ICD, gndrm shim and runtime dirs, otherwise its own
+            // display-cache init runs against the wrapper ICD left in envVars and can hang or
+            // crash before its window exists. Callers can still override entries via extraEnv
+            // (the Mali Venus guest env does).
+            if (extraEnv != null && extraEnv.has("VOXDECK_WINE_DESKTOP")) {
+                applyGamescopeEnv(context, envVars, rootDir);
+            }
+            envVars.put("DISPLAY", GamescopeSettings.x11DisplayPath(rootDir).getAbsolutePath());
         }
         if (extraEnv != null) envVars.putAll(extraEnv);
         if (unsetEnv != null) for (String name : unsetEnv) envVars.remove(name);

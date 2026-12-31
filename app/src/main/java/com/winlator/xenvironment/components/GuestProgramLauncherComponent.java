@@ -43,6 +43,23 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
     private Runnable preUnpack;
     private String steamType;
+    private final java.util.List<Runnable> guestStartedListeners = new java.util.ArrayList<>();
+
+    /** Runs after each guest process launch, on the launcher thread, with the Wine server starting. */
+    public void addOnGuestStarted(Runnable r) {
+        if (r != null) guestStartedListeners.add(r);
+    }
+
+    protected void notifyGuestStarted() {
+        for (Runnable r : new java.util.ArrayList<>(guestStartedListeners)) {
+            try {
+                r.run();
+            }
+            catch (Exception e) {
+                Log.w("GuestProgramLauncherComponent", "onGuestStarted listener failed", e);
+            }
+        }
+    }
 
     public void setWineInfo(WineInfo wineInfo) {
         this.wineInfo = wineInfo;
@@ -63,6 +80,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             extractBox86_64Files();
             pid = execGuestProgram();
             Log.d("GuestProgramLauncherComponent", "Process " + pid + " started");
+            if (pid != -1) notifyGuestStarted();
         }
     }
 
@@ -387,5 +405,13 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
     public String execShellCommand(String command, boolean includeStderr){
         return "";
+    }
+
+    public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return new ProcessHelper.ExecResult(0, execShellCommand(command, includeStderr));
+    }
+
+    public ProcessHelper.ExecResult execShellCommandResultStreaming(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv, ProcessHelper.LineListener listener) {
+        return execShellCommandResult(command, includeStderr, extraEnv, unsetEnv);
     }
 }

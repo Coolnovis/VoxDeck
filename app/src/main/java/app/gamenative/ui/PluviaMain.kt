@@ -2789,8 +2789,8 @@ fun preLaunchApp(
                         .getOrNull()?.let(messages::add)
                     messages
                 }
-                launchMessages.forEach { message ->
-                    app.gamenative.accessibility.speech.VoxDeckSpeechRouter.announce(message)
+                for (message in launchMessages) {
+                    app.gamenative.accessibility.speech.VoxDeckSpeechRouter.announceAndWait(message)
                 }
             }
             // Verify we have a launch executable for all platforms before proceeding (fail fast, avoid black screen)

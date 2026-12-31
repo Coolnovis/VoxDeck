@@ -545,6 +545,21 @@ fun GeneralTabContent(
                 state.config.value = config.copy(screenReaderSpoof = if (index == 1) "SAPI" else "NVDA")
             },
         )
+        SettingsSwitch(
+            colors = settingsTileColorsAlt(),
+            title = { Text(text = stringResource(R.string.use_wine_access)) },
+            subtitle = { Text(text = stringResource(R.string.use_wine_access_description)) },
+            state = config.useWineAccess,
+            onCheckedChange = { state.config.value = config.copy(useWineAccess = it) },
+        )
+        SettingsSwitch(
+            colors = settingsTileColorsAlt(),
+            enabled = config.useWineAccess,
+            title = { Text(text = stringResource(R.string.speak_setup_progress)) },
+            subtitle = { Text(text = stringResource(R.string.speak_setup_progress_description)) },
+            state = config.speakSetupProgress,
+            onCheckedChange = { state.config.value = config.copy(speakSetupProgress = it) },
+        )
         SettingsListDropdown(
             colors = settingsTileColors(),
             title = { Text(text = stringResource(R.string.suspend_behavior)) },

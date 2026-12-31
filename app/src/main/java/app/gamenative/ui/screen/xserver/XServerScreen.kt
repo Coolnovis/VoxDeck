@@ -100,6 +100,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.gamenative.PluviaApp
 import app.gamenative.PrefManager
+import app.gamenative.accessibility.agm.AudiogameSetupRunner
 import app.gamenative.display.GamescopeInputSink
 import app.gamenative.display.GamescopePayload
 import app.gamenative.SteamBootstrap
@@ -326,6 +327,7 @@ private val windowActivity = WindowActivity()
 private const val EXIT_PROCESS_TIMEOUT_MS = 30_000L
 private const val EXIT_PROCESS_POLL_INTERVAL_MS = 1_000L
 private const val EXIT_PROCESS_RESPONSE_TIMEOUT_MS = 2_000L
+private const val SILENT_INSTALL_START_TIMEOUT_MS = 5 * 60_000L
 private const val QUICK_MENU_PROCESS_POLL_INTERVAL_MS = 2_000L
 private const val DEFAULT_FPS_LIMITER_MAX_HZ = 60
 private const val DEFAULT_FPS_LIMITER_TARGET_HZ = 60
@@ -425,6 +427,14 @@ private fun normalizeProcessName(name: String): String {
     val lower = base.lowercase(Locale.getDefault())
     return if (lower.endsWith(".exe")) lower.removeSuffix(".exe") else lower
 }
+
+// Wine Access keeps its helper and menu host alive for the whole Wine session. They are
+// session infrastructure like wineserver and explorer, not game processes, so the exit watch
+// must ignore them.
+private val WINE_ACCESS_SESSION_PROCESSES = setOf(
+    normalizeProcessName("android-wine-access.exe"),
+    normalizeProcessName("wine-access-menu-host32.exe"),
+)
 
 internal fun parseScreenSize(screenSize: String): Pair<Int, Int>? {
     val parts = screenSize.lowercase(Locale.getDefault()).split("x")
@@ -538,7 +548,142 @@ private fun usesUbisoftStandIn(appDir: File): Boolean =
 private fun buildEssentialProcessAllowlist(realSteam: Boolean): Set<String> {
     val essentialServices = WineUtils.getEssentialServiceNames()
         .map { normalizeProcessName(it) }
-    return (essentialServices + CORE_WINE_PROCESSES + (if (realSteam) REAL_STEAM_PROCESSES else emptySet())).toSet()
+    return (essentialServices + CORE_WINE_PROCESSES + WINE_ACCESS_SESSION_PROCESSES +
+        (if (realSteam) REAL_STEAM_PROCESSES else emptySet())).toSet()
+}
+
+/**
+ * True when the exit watch can end the session: the target game process is gone and no other
+ * process outside session infrastructure remains. A differently named game process started by
+ * a launcher still keeps the session open.
+ */
+internal fun isGameExitComplete(
+    processNames: List<String>,
+    targetExecutable: String,
+    realSteam: Boolean = false,
+): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    val normalized = processNames.map { normalizeProcessName(it) }
+    if (normalized.any { it == target }) return false
+    val allowlist = buildEssentialProcessAllowlist(realSteam)
+    return normalized.none { it !in allowlist }
+}
+
+/** The installer executable, or the `.tmp` inner process an Inno Setup loader starts. */
+internal fun isSilentInstallerProcess(name: String, targetExecutable: String): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    val normalized = normalizeProcessName(name)
+    return normalized == target || normalized.startsWith("$target.")
+}
+
+internal fun silentInstallerHasStarted(processNames: List<String>, targetExecutable: String): Boolean =
+    processNames.any { isSilentInstallerProcess(it, targetExecutable) }
+
+internal fun isSilentInstallerExitComplete(processNames: List<String>, targetExecutable: String): Boolean {
+    val target = normalizeProcessName(targetExecutable)
+    if (target.isEmpty()) return false
+    return processNames.none { isSilentInstallerProcess(it, target) }
+}
+
+/**
+ * Watches a silent installer by process name. Wine can keep helper and shell processes alive
+ * after setup ends, so the session closes as soon as the installer process itself is gone.
+ */
+private fun startSilentInstallerExitWatch(
+    winHandler: WinHandler,
+    ui: XServerScreenState,
+    appInfo: SteamApp?,
+    container: Container,
+    appId: String,
+    onExit: (onComplete: (() -> Unit)?) -> Unit,
+    navigateBack: () -> Unit,
+) {
+    if (ui.exitWatchJob?.isActive == true) return
+    val targetExecutable = extractExecutableBasename(container.executablePath)
+    if (targetExecutable.isEmpty()) return
+    Timber.i("Silent installer exit watch started for $targetExecutable")
+
+    ui.exitWatchJob = CoroutineScope(Dispatchers.IO).launch {
+        val previousListener = winHandler.getOnGetProcessInfoListener()
+        val lock = Any()
+        var pendingSnapshot: CompletableDeferred<List<ProcessInfo>?>? = null
+        var currentList = mutableListOf<ProcessInfo>()
+        var expectedCount = 0
+
+        val listener = OnGetProcessInfoListener { index, count, processInfo ->
+            previousListener?.onGetProcessInfo(index, count, processInfo)
+            synchronized(lock) {
+                val deferred = pendingSnapshot ?: return@synchronized
+                if (count == 0 && processInfo == null) {
+                    if (!deferred.isCompleted) deferred.complete(null)
+                    return@synchronized
+                }
+                if (index == 0) {
+                    currentList = mutableListOf()
+                    expectedCount = count
+                }
+                if (processInfo != null) {
+                    currentList.add(processInfo)
+                }
+                if (currentList.size >= expectedCount && !deferred.isCompleted) {
+                    deferred.complete(currentList.toList())
+                }
+            }
+        }
+
+        winHandler.setOnGetProcessInfoListener(listener)
+        try {
+            var sawInstaller = false
+            val waitStart = System.currentTimeMillis()
+            while (true) {
+                val deferred = CompletableDeferred<List<ProcessInfo>?>()
+                synchronized(lock) {
+                    pendingSnapshot = deferred
+                }
+                winHandler.listProcesses()
+                val snapshot = withTimeoutOrNull(EXIT_PROCESS_RESPONSE_TIMEOUT_MS) {
+                    deferred.await()
+                }
+                if (snapshot != null) {
+                    val processNames = snapshot.map { it.name }
+                    if (!sawInstaller && silentInstallerHasStarted(processNames, targetExecutable)) {
+                        sawInstaller = true
+                        Timber.i("Silent installer running for %s (%d processes)", targetExecutable, snapshot.size)
+                    }
+                    if (sawInstaller && isSilentInstallerExitComplete(processNames, targetExecutable)) {
+                        Timber.i("Silent installer process ended; closing container")
+                        withContext(Dispatchers.Main) {
+                            exit(
+                                winHandler,
+                                ui.frameRating,
+                                appInfo,
+                                container,
+                                appId,
+                                onExit,
+                                navigateBack,
+                                "processes_exited",
+                            )
+                        }
+                        return@launch
+                    }
+                } else if (sawInstaller) {
+                    Timber.w("Silent installer exit watch: no process snapshot within ${EXIT_PROCESS_RESPONSE_TIMEOUT_MS}ms")
+                }
+                if (!sawInstaller && System.currentTimeMillis() - waitStart > SILENT_INSTALL_START_TIMEOUT_MS) {
+                    Timber.w("Silent installer exit watch did not see $targetExecutable start")
+                    return@launch
+                }
+                delay(EXIT_PROCESS_POLL_INTERVAL_MS)
+            }
+        } finally {
+            winHandler.setOnGetProcessInfoListener(previousListener)
+            synchronized(lock) {
+                pendingSnapshot = null
+            }
+        }
+    }
 }
 
 @Composable
@@ -1138,9 +1283,14 @@ fun XServerScreen(
                     if (snapshot == null) {
                         Timber.w("Exit watch: no process snapshot within ${EXIT_PROCESS_RESPONSE_TIMEOUT_MS}ms")
                     } else {
-                        val nonEssential = snapshot.map { normalizeProcessName(it.name) }.filter { it !in allowlist }
-                        Timber.i("Exit watch: ${snapshot.size} processes, non-essential=$nonEssential")
-                        if (nonEssential.isEmpty()) {
+                        val processNames = snapshot.map { it.name }
+                        val normalized = processNames.map { normalizeProcessName(it) }
+                        val gameRunning = normalized.any { it == targetExecutable }
+                        val nonEssential = normalized.filter { it !in allowlist }
+                        Timber.i(
+                            "Exit watch: ${snapshot.size} processes, target=$targetExecutable running=$gameRunning, non-essential=$nonEssential",
+                        )
+                        if (isGameExitComplete(processNames, targetExecutable, container.isLaunchRealSteam)) {
                             withContext(Dispatchers.Main) {
                                 exit(
                                     winHandler,
@@ -1772,6 +1922,7 @@ fun XServerScreen(
         Timber.i("onActivityDestroyed")
         exit(ui.xServerView!!.getxServer().winHandler, ui.frameRating, currentAppInfo, container, appId, onExit, navigateBack, "activity_destroyed")
     }
+    val modifierKeySynth = remember { ModifierKeySynth() }
     val onKeyEvent: (AndroidEvent.KeyEvent) -> Boolean = {
         val isKeyboard = Keyboard.isKeyboardDevice(it.event.device)
         val isPhysicalKeyboard = isKeyboard && it.event.device?.isVirtual != true
@@ -1861,10 +2012,12 @@ fun XServerScreen(
                         openMenu = { ui.showVoxDeckMenu = true },
                     )
                 } else {
-                    if (it.event.device?.isVirtual == true) {
-                        handled = ui.keyboard?.onVirtualKeyEvent(it.event) == true
-                    } else {
-                        handled = ui.keyboard?.onKeyEvent(it.event) == true
+                    val keyboard = ui.keyboard
+                    val keyEvent = it.event
+                    if (keyEvent.device?.isVirtual == true) {
+                        handled = keyboard?.onVirtualKeyEvent(keyEvent) == true
+                    } else if (keyboard != null) {
+                        handled = modifierKeySynth.dispatch(keyEvent) { ev -> keyboard.onKeyEvent(ev) }
                     }
                 }
             }
@@ -2457,6 +2610,17 @@ fun XServerScreen(
                             refreshFrameRatingTracking("map-window")
                             ui.win32AppWorkarounds?.applyWindowWorkarounds(window)
                             onWindowMapped?.invoke(context, window)
+                            if (AudiogameSetupRunner.isSilentInstallSession(container)) {
+                                startSilentInstallerExitWatch(
+                                    getxServer().winHandler,
+                                    ui,
+                                    currentAppInfo,
+                                    container,
+                                    appId,
+                                    onExit,
+                                    navigateBack,
+                                )
+                            }
                         }
 
                         override fun onUnmapWindow(window: Window) {
@@ -2471,7 +2635,19 @@ fun XServerScreen(
                                         "\n\tchildrenSize: ${window.children.size}",
                             )
                             refreshFrameRatingTracking("unmap-window")
-                            startExitWatchForUnmappedGameWindow(window)
+                            if (AudiogameSetupRunner.isSilentInstallSession(container)) {
+                                startSilentInstallerExitWatch(
+                                    getxServer().winHandler,
+                                    ui,
+                                    currentAppInfo,
+                                    container,
+                                    appId,
+                                    onExit,
+                                    navigateBack,
+                                )
+                            } else {
+                                startExitWatchForUnmappedGameWindow(window)
+                            }
                             onWindowUnmapped?.invoke(window)
                         }
 
@@ -4441,6 +4617,46 @@ private fun assignTaskAffinity(
  * would run without the controller shim. It is therefore started after each
  * guest launch, and only once the guest's own wineserver is up.
  */
+/**
+ * Starts Wine Access (the Win32/UIA screen-reader bridge) in a Wine session, for X11 and
+ * Gamescope, when the container's "Use Wine Access" switch is on (on by default). Wine never
+ * processes the HKLM Run key during an `explorer /desktop` launch, so the bridge is started
+ * explicitly here as its own Wine process. It runs on a background thread after the guest's Wine
+ * server is up, so it never blocks the game. The bridge's own mutex makes a second start
+ * harmless, and a missing staged exe is skipped.
+ */
+private fun armWineAccessLauncher(
+    container: Container,
+    displayServer: SessionDisplay,
+    imageFs: ImageFs,
+    launcher: GuestProgramLauncherComponent,
+    session: Int,
+    speechEnv: Map<String, String>,
+) {
+    val injector = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector
+    val progressMode = if (app.gamenative.accessibility.speech.WineAccessGate.speaksProgress(container)) "both" else "beep"
+    val helperEnv = speechEnv + (app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WINE_ACCESS_PROGRESS_ENV to progressMode)
+    injector.armSessionWineAccess(
+        enabled = app.gamenative.accessibility.speech.WineAccessGate.isEnabled(container),
+        displayServer = displayServer.name,
+        winePrefix = File(imageFs.wineprefix),
+        speechEnv = helperEnv,
+        addOnGuestStarted = { listener -> launcher.addOnGuestStarted(listener) },
+        sessionActive = { session == guestSession.get() },
+        isWineServerRunning = { ProcessHelper.isWineServerRunning() },
+        execShell = { command, launchEnv ->
+            val extra = EnvVars().apply { for ((name, value) in launchEnv) put(name, value) }
+            val result = launcher.execShellCommandResult(command, true, extra, null)
+            app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WineAccessExecResult(result.exitCode, result.output)
+        },
+        execShellStreaming = { command, launchEnv, onLine ->
+            val extra = EnvVars().apply { for ((name, value) in launchEnv) put(name, value) }
+            val result = launcher.execShellCommandResultStreaming(command, true, extra, null, ProcessHelper.LineListener { line -> onLine(line) })
+            app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.WineAccessExecResult(result.exitCode, result.output)
+        },
+    )
+}
+
 private fun armGamescopeWindowHelper(
     context: Context,
     launcher: GuestProgramLauncherComponent,
@@ -4725,10 +4941,13 @@ private fun setupXEnvironment(
         envVars.put(
             "WINEDEBUG",
             if (enableWineDebug && wineDebugChannels.isNotEmpty())
-                // debugstr carries OutputDebugString, which VoxDeck's speech bridge uses for its
-                // diagnostics, so it's always on when Wine logging is.
-                "+" + (wineDebugChannels.split(',').map { it.trim() }.filter { it.isNotEmpty() } + "debugstr")
-                    .distinct().joinToString(",+")
+                // Wine 12 logs OutputDebugStringA on the "debugstr" channel; Wine 11 (Proton)
+                // logs it on "seh". Keep both on when Wine logging is, so debug output from any
+                // component reaches the log. VoxDeck's own bridges also write speech-bridge.log.
+                "+" + (
+                    wineDebugChannels.split(',').map { it.trim() }.filter { it.isNotEmpty() } +
+                        listOf("debugstr", "seh")
+                    ).distinct().joinToString(",+")
             else
                 "-all",
         )
@@ -5147,7 +5366,27 @@ private fun setupXEnvironment(
     if (sessionDisplay == SessionDisplay.GAMESCOPE) {
         armGamescopeWindowHelper(context, guestProgramLauncherComponent)
     }
-
+    var wineAccessEnv = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.wineAccessBaseEnvironment(
+        envVars,
+        sessionDisplay.name,
+        GamescopeSettings.x11DisplayPath(imageFs.rootDir).absolutePath,
+    )
+    if (sessionDisplay == SessionDisplay.GAMESCOPE && maliVenusActive) {
+        // The guest Wine command gets the Venus ICD through gamescopeGuestEnv; the Wine Access
+        // helper is a separate Wine process and needs the same working Vulkan environment.
+        wineAccessEnv = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.applyEnvironmentEntries(
+            wineAccessEnv,
+            MaliVenus.gamescopeGuestEnv(context),
+        )
+    }
+    armWineAccessLauncher(
+        container!!,
+        sessionDisplay,
+        imageFs,
+        guestProgramLauncherComponent,
+        session,
+        wineAccessEnv,
+    )
     environment.addComponent(WineRequestComponent())
 
     FEXCoreManager.ensureAppConfigOverrides(context)
@@ -5249,6 +5488,14 @@ private fun setupXEnvironment(
         }
         throw e
     }
+
+    // Start the bounded bundled-DLL watcher only after the guest launch has been started. It
+    // spawns a low-priority daemon thread and never scans on the launch thread.
+    app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+        context = context,
+        winePrefix = File(imageFs.wineprefix),
+        sessionActive = { session == guestSession.get() },
+    )
 
     if (gameSource == GameSource.STEAM && container.isLaunchHeadlessSteam) {
         val gameIdInt = ContainerUtils.extractGameIdFromContainerId(appId)
@@ -7520,19 +7767,17 @@ private fun readLibraryNameFromExtractedDir(destinationDir: File): String? {
     }
 }
 private fun changeWineAudioDriver(audioDriver: String, container: Container, imageFs: ImageFs) {
-    if (audioDriver != container.getExtra("audioDriver")) {
-        val rootDir = imageFs.rootDir
-        val userRegFile = File(rootDir, ImageFs.WINEPREFIX + "/user.reg")
-        WineRegistryEditor(userRegFile).use { registryEditor ->
-            if (audioDriver == "alsa") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "alsa")
-            } else if (audioDriver == "pulseaudio") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "pulse")
-            } else if (audioDriver == "disabled") {
-                registryEditor.setStringValue("Software\\Wine\\Drivers", "Audio", "")
-            }
-        }
-        container.putExtra("audioDriver", audioDriver)
+    val rootDir = imageFs.rootDir
+    val userRegFile = File(rootDir, ImageFs.WINEPREFIX + "/user.reg")
+    try {
+        WineAudioDriver.syncRegistry(userRegFile, audioDriver)
+    } catch (e: Exception) {
+        Timber.w(e, "Failed to write Wine audio driver %s", audioDriver)
+    }
+    // The old extra was only a cache and caused hand-edited configs to be skipped. Clear it so
+    // containers stop carrying a second, stale audioDriver value.
+    if (container.getExtra("audioDriver").isNotEmpty()) {
+        container.putExtra("audioDriver", null)
         container.saveData()
     }
 }

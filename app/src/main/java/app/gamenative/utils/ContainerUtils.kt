@@ -413,6 +413,8 @@ object ContainerUtils {
             localSavesOnly = container.isLocalSavesOnly,
             steamOfflineMode = container.isSteamOfflineMode(),
             loadMods = container.isLoadMods(),
+            useWineAccess = app.gamenative.accessibility.speech.WineAccessGate.isEnabled(container),
+            speakSetupProgress = app.gamenative.accessibility.speech.WineAccessGate.speaksProgress(container),
             screenReaderSpoof = container.getExtra("screenReaderSpoof", "NVDA"),
             epicOfflineMode = container.isEpicOfflineMode(),
             disableEpicOverlay = container.isDisableEpicOverlay,
@@ -856,6 +858,8 @@ object ContainerUtils {
         container.setLocalSavesOnly(containerData.localSavesOnly)
         container.setSteamOfflineMode(containerData.steamOfflineMode)
         container.setLoadMods(containerData.loadMods)
+        container.putExtra(app.gamenative.accessibility.speech.WineAccessGate.EXTRA_USE_WINE_ACCESS, containerData.useWineAccess.toString())
+        container.putExtra(app.gamenative.accessibility.speech.WineAccessGate.EXTRA_SPEAK_PROGRESS, containerData.speakSetupProgress.toString())
         container.putExtra("screenReaderSpoof", containerData.screenReaderSpoof)
         container.setEpicOfflineMode(containerData.epicOfflineMode)
         container.setDisableEpicOverlay(containerData.disableEpicOverlay)

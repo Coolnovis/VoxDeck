@@ -65,6 +65,8 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
 
     private Runnable preUnpack;
     public void setPreUnpack(Runnable r) { this.preUnpack = r; }
+    @Override public void addOnGuestStarted(Runnable r) { super.addOnGuestStarted(r); }
+    @Override protected void notifyGuestStarted() { super.notifyGuestStarted(); }
     @Override
     public void start() {
         Log.d("GlibcProgramLauncherComponent", "Starting...");
@@ -76,6 +78,7 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
             pid = execGuestProgram();
             Log.d("GlibcProgramLauncherComponent", "Process " + pid + " started");
             SteamService.setKeepAlive(true);
+            if (pid != -1) notifyGuestStarted();
         }
     }
 
@@ -290,6 +293,19 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
     }
 
     public String execShellCommand(String command, boolean includeStderr) {
+        return execShellCommand(command, includeStderr, null, null);
+    }
+
+    public String execShellCommand(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResult(command, includeStderr, extraEnv, unsetEnv).output;
+    }
+
+    public ProcessHelper.ExecResult execShellCommandResult(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv) {
+        return execShellCommandResultStreaming(command, includeStderr, extraEnv, unsetEnv, null);
+    }
+
+    @Override
+    public ProcessHelper.ExecResult execShellCommandResultStreaming(String command, boolean includeStderr, EnvVars extraEnv, String[] unsetEnv, ProcessHelper.LineListener listener) {
         Context context = environment.getContext();
         ImageFs imageFs = ImageFs.find(context);
         File rootDir = imageFs.getRootDir();
@@ -334,14 +350,16 @@ public class GlibcProgramLauncherComponent extends GuestProgramLauncherComponent
         }
         envVars.put("WINEESYNC_WINLATOR", "1");
         if (this.envVars != null) envVars.putAll(this.envVars);
+        if (extraEnv != null) envVars.putAll(extraEnv);
+        if (unsetEnv != null) for (String name : unsetEnv) envVars.remove(name);
 
         String box64Path = rootDir.getPath() + "/usr/local/bin/box64";
 
         String finalCommand = box64Path + " " + command;
 
-        // Execute the command and capture its output
+        // Execute the command and capture its output and exit status.
         Log.d("GlibcProgramLauncherComponent", "Shell command is " + finalCommand);
-        return ProcessHelper.execWithOutput(finalCommand, envVars.toStringArray(),
-                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr);
+        return ProcessHelper.execWithOutputResult(finalCommand, envVars.toStringArray(),
+                workingDir != null ? workingDir : imageFs.getRootDir(), includeStderr, -1, listener);
     }
 }

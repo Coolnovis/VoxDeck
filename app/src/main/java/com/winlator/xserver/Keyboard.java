@@ -225,6 +225,8 @@ public class Keyboard {
         keycodeMap[KeyEvent.KEYCODE_NUMPAD_7] = XKeycode.KEY_KP_7;
         keycodeMap[KeyEvent.KEYCODE_NUMPAD_8] = XKeycode.KEY_KP_8;
         keycodeMap[KeyEvent.KEYCODE_NUMPAD_9] = XKeycode.KEY_KP_9;
+        keycodeMap[KeyEvent.KEYCODE_NUMPAD_ENTER] = XKeycode.KEY_KP_ENTER;
+        keycodeMap[KeyEvent.KEYCODE_SYSRQ] = XKeycode.KEY_PRTSCN;
         keycodeMap[KeyEvent.KEYCODE_F1] = XKeycode.KEY_F1;
         keycodeMap[KeyEvent.KEYCODE_F2] = XKeycode.KEY_F2;
         keycodeMap[KeyEvent.KEYCODE_F3] = XKeycode.KEY_F3;
@@ -239,6 +241,7 @@ public class Keyboard {
         keycodeMap[KeyEvent.KEYCODE_F12] = XKeycode.KEY_F12;
         keycodeMap[KeyEvent.KEYCODE_NUM_LOCK] = XKeycode.KEY_NUM_LOCK;
         keycodeMap[KeyEvent.KEYCODE_CAPS_LOCK] = XKeycode.KEY_CAPS_LOCK;
+        keycodeMap[KeyEvent.KEYCODE_SCROLL_LOCK] = XKeycode.KEY_SCROLL_LOCK;
         return keycodeMap;
     }
 
@@ -327,6 +330,9 @@ public class Keyboard {
         keyboard.setKeysyms(XKeycode.KEY_KP_8.getId(), 65464, 65431);
         keyboard.setKeysyms(XKeycode.KEY_KP_9.getId(), 65465, 65465);
         keyboard.setKeysyms(XKeycode.KEY_KP_DEL.getId(), 65439, 0);
+        keyboard.setKeysyms(XKeycode.KEY_KP_ENTER.getId(), 65421, 0);
+        keyboard.setKeysyms(XKeycode.KEY_PRTSCN.getId(), 65377, 0);
+        keyboard.setKeysyms(XKeycode.KEY_SCROLL_LOCK.getId(), 65300, 0);
         keyboard.setKeysyms(XKeycode.KEY_F1.getId(), 65470, 0);
         keyboard.setKeysyms(XKeycode.KEY_F2.getId(), 65471, 0);
         keyboard.setKeysyms(XKeycode.KEY_F3.getId(), 65472, 0);

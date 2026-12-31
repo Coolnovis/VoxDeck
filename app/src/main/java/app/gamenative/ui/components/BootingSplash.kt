@@ -137,6 +137,7 @@ fun BootingSplash(
 
     LaunchedEffect(visible) {
         if (visible) {
+            if (VoxDeckSpeechRouter.isImportantAnnouncementActive()) return@LaunchedEffect
             lastAnnouncedPhase = ""
             lastAnnouncedMilestone = -1
             lastAnnouncedAtMs = SystemClock.uptimeMillis()
@@ -150,6 +151,7 @@ fun BootingSplash(
 
     LaunchedEffect(visible, text, progress) {
         if (!visible || text.isBlank()) return@LaunchedEffect
+        if (VoxDeckSpeechRouter.isImportantAnnouncementActive()) return@LaunchedEffect
         val now = SystemClock.uptimeMillis()
         val pct = if (progress in 0f..1f) (progress * 100f).toInt() else -1
         val milestone = if (pct >= 0) (pct / 25) * 25 else -1

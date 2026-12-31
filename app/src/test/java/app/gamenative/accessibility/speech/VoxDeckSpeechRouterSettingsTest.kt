@@ -50,6 +50,19 @@ class VoxDeckSpeechRouterSettingsTest {
     }
 
     @Test
+    fun `important announcement wait scales with words and slower rates`() {
+        assertEquals(0L, estimateAnnouncementDurationMs("   ", 1.0f))
+        val sentence = "Installing Test Game without its setup window. When it has finished, exit, " +
+            "then play Test Game again to start the game."
+        val normal = estimateAnnouncementDurationMs(sentence, 1.0f)
+        val slow = estimateAnnouncementDurationMs(sentence, 0.5f)
+        val fast = estimateAnnouncementDurationMs(sentence, 2.0f)
+        assertEquals(normal * 2, slow)
+        assertEquals(normal / 2, fast)
+        assertEquals(21 * 450L + 1_500L, normal)
+    }
+
+    @Test
     fun `relative utterance multiplier scales and clamps safely`() {
         assertEquals(
             2.4f,

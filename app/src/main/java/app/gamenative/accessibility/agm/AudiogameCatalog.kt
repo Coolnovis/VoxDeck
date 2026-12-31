@@ -17,6 +17,8 @@ data class AudiogameRecipe(
     val usesSapi: Boolean,
     val usesTolkOrNvda: Boolean,
     val notes: String,
+    /** Patch the game's own x64 sound_lib BASS DLL with VoxDeck's BASS_ChannelUpdate retry shim. */
+    val bassUpdateRetry: Boolean = false,
 ) {
     val hasDownload: Boolean get() = downloads.isNotEmpty()
     val isArchive: Boolean get() = installType == "zip" || installType == "7z" || installType == "archive"
@@ -76,6 +78,7 @@ object AudiogameCatalog {
                     usesSapi = obj.optBoolean("usesSapi", false),
                     usesTolkOrNvda = obj.optBoolean("usesTolkOrNvda", false),
                     notes = obj.optString("notes", ""),
+                    bassUpdateRetry = obj.optBoolean("bassUpdateRetry", false),
                 ),
             )
         }

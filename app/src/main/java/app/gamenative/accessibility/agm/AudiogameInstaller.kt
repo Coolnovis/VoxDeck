@@ -6,6 +6,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,6 +33,7 @@ object AudiogameInstaller {
     )
 
     private const val SPEECH_ASSET_ROOT = "voxdeck/speech-bridge"
+    private const val BASS_SHIM_ASSET = "voxdeck/bass-fix/x64/bass.dll"
 
     fun gamesRootDir(context: Context, collectionDirName: String = "Audiogames"): File {
         // Store games on internal ext4/f2fs storage instead of FUSE /storage/emulated/0
@@ -244,7 +246,17 @@ object AudiogameInstaller {
             }
 
             // Replace any bundled nvdaControllerClient / Tolk DLLs inside the game directory with VoxDeck's bridge DLLs.
-            patchBundledSpeechDlls(context, targetDir)
+            val patchedSpeechDlls = patchBundledSpeechDlls(context, targetDir)
+            if (patchedSpeechDlls > 0) {
+                Timber.i(
+                    "[VoxDeckAGM] Patched %d bundled speech DLL(s) for %s in %s",
+                    patchedSpeechDlls,
+                    recipe.id,
+                    targetDir.absolutePath,
+                )
+            }
+            // Swap the game's own x64 BASS DLL for VoxDeck's update-retry shim when the recipe opts in.
+            applyRecipeAudioFix(context, targetDir, recipe)
 
             // Record the preferred launcher executable relative path for multi-EXE games.
             resolveAndWriteLauncherHint(targetDir, recipe)
@@ -386,25 +398,50 @@ object AudiogameInstaller {
         }
     }
 
-    private fun extractZipSafely(zipFile: File, targetDir: File) {
-        val canonicalRoot = targetDir.canonicalFile.path + File.separator
+    private val WINDOWS_ABSOLUTE_PATH = Regex("^[A-Za-z]:")
+
+    /**
+     * Extracts [zipFile] into [targetDir]. ZIP entry names can use either '/' or '\\'
+     * as the separator (some Windows-built ZIPs use only backslashes). Entries that
+     * resolve outside [targetDir] after normalisation are skipped.
+     */
+    internal fun extractZipSafely(zipFile: File, targetDir: File) {
+        val canonicalRoot = targetDir.canonicalFile.toPath()
+        targetDir.mkdirs()
         ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
-                val outFile = File(targetDir, entry.name)
-                if (!outFile.canonicalFile.path.startsWith(canonicalRoot)) {
-                    Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
-                    continue
-                }
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { out ->
-                        zis.copyTo(out)
+                try {
+                    val normalizedName = entry.name.replace('\\', '/')
+                    val isDirectory = entry.isDirectory || normalizedName.endsWith("/")
+                    val relativeName = normalizedName.trimEnd('/')
+                    if (relativeName.isEmpty()) continue
+                    val relativePath = runCatching { Paths.get(relativeName).normalize() }.getOrNull()
+                    if (relativePath == null ||
+                        relativePath.isAbsolute ||
+                        relativePath.startsWith("..") ||
+                        relativePath.toString().isEmpty() ||
+                        WINDOWS_ABSOLUTE_PATH.containsMatchIn(relativeName)
+                    ) {
+                        Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
+                        continue
                     }
+                    val outFile = canonicalRoot.resolve(relativePath).normalize().toFile()
+                    if (!outFile.canonicalFile.toPath().startsWith(canonicalRoot)) {
+                        Timber.w("[VoxDeckAGM] Skipping unsafe zip entry: %s", entry.name)
+                        continue
+                    }
+                    if (isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { out ->
+                            zis.copyTo(out)
+                        }
+                    }
+                } finally {
+                    zis.closeEntry()
                 }
-                zis.closeEntry()
             }
         }
     }
@@ -634,10 +671,25 @@ object AudiogameInstaller {
 
     const val LAUNCHER_HINT_FILE = ".voxdeck_launcher"
 
+    /**
+     * File names of the recipe's downloadable installers for installer_exe recipes. They are
+     * setup programs, not the game, and must never be recorded as the launcher hint.
+     */
+    internal fun recipeInstallerExeNames(recipe: AudiogameRecipe): Set<String> {
+        if (recipe.installType != "installer_exe") return emptySet()
+        return recipe.downloads
+            .mapIndexed { idx, url -> filenameForUrl(url, "${recipe.id}_$idx.bin") }
+            .filter { it.endsWith(".exe", ignoreCase = true) }
+            .map { it.lowercase() }
+            .toSet()
+    }
+
     internal fun resolveLauncherRelativePath(gameDir: File, recipe: AudiogameRecipe): String? {
+        val installerNames = recipeInstallerExeNames(recipe)
         val allExes = gameDir.walkTopDown().maxDepth(4)
             .filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
             .filterNot { it.name.startsWith("unins", ignoreCase = true) }
+            .filterNot { it.name.lowercase() in installerNames }
             .toList()
         if (allExes.isEmpty()) return null
 
@@ -692,6 +744,38 @@ object AudiogameInstaller {
     }
 
     /**
+     * Refreshes the game folder's launcher hint after an installed game was found. A launcher
+     * inside the game folder replaces the hint; an installed game that lives in the Wine prefix
+     * (Program Files) removes a stale hint (for example one left pointing at the installer), so
+     * auto-detection can never start the setup program again.
+     */
+    internal fun updateLauncherHintAfterInstall(gameDir: File, recipe: AudiogameRecipe, installed: File?): String? {
+        val hint = File(gameDir, LAUNCHER_HINT_FILE)
+        val installedInside = installed != null && runCatching {
+            installed.canonicalFile.startsWith(gameDir.canonicalFile)
+        }.getOrDefault(false)
+        val rel = if (installedInside) {
+            runCatching {
+                gameDir.canonicalFile.toPath()
+                    .relativize(installed!!.canonicalFile.toPath())
+                    .toString()
+                    .replace(File.separatorChar, '/')
+            }.getOrNull()
+        } else {
+            resolveLauncherRelativePath(gameDir, recipe)
+        }
+        if (rel != null) {
+            return runCatching {
+                hint.writeText(rel)
+                Timber.i("[VoxDeckAGM] Updated launcher hint for %s -> %s", recipe.id, rel)
+                rel
+            }.getOrNull()
+        }
+        runCatching { hint.delete() }
+        return null
+    }
+
+    /**
      * Inspects a Windows PE file header to determine whether it is 64-bit (AMD64 / ARM64)
      * or 32-bit (x86). Returns null if the file is not a readable PE image.
      */
@@ -731,8 +815,135 @@ object AudiogameInstaller {
         }
     }
 
-    fun patchBundledSpeechDlls(context: Context, gameDir: File) {
-        gameDir.walkTopDown().maxDepth(6).filter { it.isFile }.forEach { file ->
+    /** Result of one bounded background scan of the Wine prefix for bundled speech DLLs. */
+    data class PrefixSpeechPatchResult(
+        val dirsVisited: Int,
+        val foundDirs: Int,
+        val patched: Int,
+        val timedOut: Boolean,
+        val elapsedMs: Long,
+    )
+
+    /** Time and directory budget for a prefix scan. Never used on the launch thread. */
+    internal class PrefixScanBudget(
+        private val deadlineMs: Long,
+        private val nowMs: () -> Long,
+        private val maxDirs: Int,
+    ) {
+        var dirsVisited: Int = 0
+            private set
+        var timedOut: Boolean = false
+            private set
+
+        fun exhausted(): Boolean {
+            if (timedOut) return true
+            if (dirsVisited >= maxDirs || nowMs() >= deadlineMs) {
+                timedOut = true
+                return true
+            }
+            return false
+        }
+
+        fun visit() {
+            dirsVisited++
+        }
+    }
+
+    /**
+     * Finds bundled accessible_output2 library folders under a Wine prefix. Those libraries load
+     * nvdaControllerClient beside the Python package instead of from system32. The Windows and
+     * VoxDeck folders are skipped so only application files are considered. When [budget] is
+     * supplied the walk stops as soon as its deadline or directory limit is reached.
+     */
+    internal fun findAccessibleOutput2Dirs(
+        driveC: File,
+        maxDepth: Int = 6,
+        budget: PrefixScanBudget? = null,
+    ): List<File> {
+        if (budget?.exhausted() == true) return emptyList()
+        val topDirs = driveC.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        val skipTop = setOf(
+            "windows", "voxdeck", "dosdevices", "programdata",
+            "\$recycle.bin", "system volume information",
+        )
+        val found = mutableListOf<File>()
+        fun walk(dir: File, depth: Int): Boolean {
+            if (budget?.exhausted() == true) return false
+            budget?.visit()
+            val children = dir.listFiles() ?: return true
+            for (child in children.sortedBy { it.name.lowercase() }) {
+                if (budget?.exhausted() == true) return false
+                if (!child.isDirectory) continue
+                if (child.name.equals("accessible_output2", ignoreCase = true)) {
+                    found.add(child)
+                    continue
+                }
+                if (depth >= maxDepth) continue
+                if (runCatching { java.nio.file.Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)) continue
+                if (!walk(child, depth + 1)) return false
+            }
+            return true
+        }
+        for (top in topDirs) {
+            if (budget?.exhausted() == true) break
+            if (top.name.lowercase() in skipTop) continue
+            if (!walk(top, 0)) break
+        }
+        return found
+    }
+
+    /**
+     * Bounded prefix scan for bundled speech DLLs. Call only from a background thread; never from
+     * the launch thread. The time budget is checked between every directory and before each
+     * patch, and [onStep] logs the start and end of every step.
+     */
+    internal fun patchBundledSpeechDllsInPrefix(
+        context: Context,
+        driveC: File,
+        timeoutMs: Long = 2_000L,
+        maxDirs: Int = 20_000,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        onStep: (String) -> Unit = {},
+    ): PrefixSpeechPatchResult {
+        val started = nowMs()
+        val budget = PrefixScanBudget(started + timeoutMs, nowMs, maxDirs)
+        onStep("scan start driveC=${driveC.absolutePath} timeoutMs=$timeoutMs maxDirs=$maxDirs")
+        val dirs = findAccessibleOutput2Dirs(driveC, budget = budget)
+        onStep(
+            "scan end elapsed=${nowMs() - started}ms dirs=${budget.dirsVisited} found=${dirs.size} " +
+                "timedOut=${budget.timedOut}",
+        )
+        var patched = 0
+        for (dir in dirs) {
+            if (budget.exhausted()) break
+            val patchStarted = nowMs()
+            onStep("patch start dir=${dir.absolutePath}")
+            val count = patchBundledSpeechDlls(context, dir, shouldStop = { budget.exhausted() })
+            patched += count
+            onStep("patch end dir=${dir.absolutePath} patched=$count elapsed=${nowMs() - patchStarted}ms")
+        }
+        val result = PrefixSpeechPatchResult(
+            dirsVisited = budget.dirsVisited,
+            foundDirs = dirs.size,
+            patched = patched,
+            timedOut = budget.timedOut,
+            elapsedMs = nowMs() - started,
+        )
+        onStep(
+            "scan done elapsed=${result.elapsedMs}ms dirs=${result.dirsVisited} " +
+                "found=${result.foundDirs} patched=${result.patched} timedOut=${result.timedOut}",
+        )
+        return result
+    }
+
+    fun patchBundledSpeechDlls(
+        context: Context,
+        gameDir: File,
+        shouldStop: () -> Boolean = { false },
+    ): Int {
+        var patched = 0
+        for (file in gameDir.walkTopDown().maxDepth(6).filter { it.isFile }) {
+            if (shouldStop()) break
             val lower = file.name.lowercase()
             val backup = File(file.parentFile, "${file.name}.voxdeck.orig")
             val assetPath = when (lower) {
@@ -744,19 +955,96 @@ object AudiogameInstaller {
                     if (is64) "$SPEECH_ASSET_ROOT/x64/Tolk.dll" else "$SPEECH_ASSET_ROOT/x86/Tolk.dll"
                 }
                 else -> null
-            } ?: return@forEach
+            } ?: continue
 
             try {
+                val bytes = context.assets.open(assetPath).use { it.readBytes() }
+                if (file.length() == bytes.size.toLong() &&
+                    runCatching { file.readBytes().contentEquals(bytes) }.getOrDefault(false)) {
+                    continue
+                }
                 if (!backup.exists()) {
                     file.copyTo(backup, overwrite = false)
                 }
-                context.assets.open(assetPath).use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
+                val temp = File(file.parentFile, ".${file.name}.voxdeck.tmp")
+                try {
+                    temp.writeBytes(bytes)
+                    if (!temp.renameTo(file)) file.writeBytes(bytes)
+                } finally {
+                    temp.delete()
                 }
+                patched++
                 Timber.i("[VoxDeckAGM] Patched %s with %s", file.absolutePath, assetPath)
             } catch (e: Exception) {
                 Timber.w(e, "[VoxDeckAGM] Could not patch speech DLL %s", file.absolutePath)
             }
+        }
+        return patched
+    }
+
+    /**
+     * Applies recipe-flagged audio fixes. For now this is the BASS update retry shim: games that
+     * bundle sound_lib call BASS_ChannelUpdate while BASS's automatic update thread is updating the
+     * same stream, which fails with error 14 (BASS_ERROR_ALREADY) on PulseAudio.
+     */
+    fun applyRecipeAudioFix(context: Context, gameDir: File, recipe: AudiogameRecipe): Int {
+        if (!recipe.bassUpdateRetry) return 0
+        return patchBassUpdateDll(context, gameDir)
+    }
+
+    /**
+     * Replaces the game's own 64-bit sound_lib `bass.dll` with VoxDeck's small shim and keeps the
+     * original beside it as `bass_real.dll`. The shim forwards every BASS export to that original
+     * and retries `BASS_ChannelUpdate` on error 14. No BASS code is redistributed.
+     */
+    fun patchBassUpdateDll(context: Context, gameDir: File): Int {
+        if (!gameDir.isDirectory) return 0
+        val wrapper = try {
+            context.assets.open(BASS_SHIM_ASSET).use { it.readBytes() }
+        } catch (e: Exception) {
+            Timber.w(e, "[VoxDeckAGM] Could not read %s", BASS_SHIM_ASSET)
+            return 0
+        }
+        var patched = 0
+        for (file in gameDir.walkTopDown().maxDepth(7).filter { it.isFile }) {
+            if (!file.name.equals("bass.dll", ignoreCase = true)) continue
+            val parent = file.parentFile?.absolutePath?.replace('\\', '/')?.lowercase() ?: continue
+            if (!parent.endsWith("/sound_lib/lib/x64")) continue
+            if (patchBassUpdateDllFile(file, wrapper)) patched++
+        }
+        return patched
+    }
+
+    internal fun patchBassUpdateDllFile(file: File, wrapper: ByteArray): Boolean {
+        if (!file.isFile) return false
+        val dir = file.parentFile ?: return false
+        return try {
+            val current = file.readBytes()
+            if (current.contentEquals(wrapper)) return false
+            // Only swap the game's 64-bit BASS; leave 32-bit files alone.
+            if (isPe64Bit(file) != true) return false
+            val real = File(dir, "bass_real.dll")
+            if (!real.isFile || !real.readBytes().contentEquals(current)) {
+                val realTemp = File(dir, ".bass_real.dll.voxdeck.tmp")
+                try {
+                    realTemp.writeBytes(current)
+                    if (!realTemp.renameTo(real)) real.writeBytes(current)
+                } finally {
+                    realTemp.delete()
+                }
+            }
+            val temp = File(dir, ".bass.dll.voxdeck.tmp")
+            try {
+                temp.writeBytes(wrapper)
+                if (!temp.renameTo(file)) file.writeBytes(wrapper)
+            } finally {
+                temp.delete()
+            }
+            Timber.i("[VoxDeckAGM] Patched %s with %s", file.absolutePath, BASS_SHIM_ASSET)
+            true
+        } catch (e: Exception) {
+            Timber.w(e, "[VoxDeckAGM] Could not patch BASS DLL %s", file.absolutePath)
+            false
         }
     }
 }

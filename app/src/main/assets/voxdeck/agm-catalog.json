@@ -2968,21 +2968,18 @@
     {
       "id": "rs-games",
       "name": "RS Games",
-      "installType": "installer_exe",
+      "installType": "zip",
       "downloads": [
-        "https://github.com/rsgames-zgp/rsgames-client-releases/releases/download/v2.3/rsg-windows-x86_64.exe?filename=rsgames-client-setup-2.3.exe"
+        "https://github.com/rsgames-zgp/rsgames-client-releases/releases/download/v2.3/rsg-windows-x86_64.zip"
       ],
-      "launcherExe": "c:\\Program Files\\RS Games Client\\rsg.exe",
+      "launcherExe": "rsg.exe",
       "silentArgs": "",
       "winVer": "win10",
       "wineArch": "win64",
-      "winetricks": [
-        "||",
-        "exit",
-        "1"
-      ],
+      "winetricks": [],
       "usesSapi": false,
-      "usesTolkOrNvda": false,
+      "usesTolkOrNvda": true,
+      "bassUpdateRetry": true,
       "notes": "RS Games"
     },
     {

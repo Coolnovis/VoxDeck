@@ -195,16 +195,40 @@ public abstract class ProcessHelper {
     //                         stderr concurrently so the 64 KB pipe buffer never fills while
     //                         the main thread reads stdout. This keeps stdout clean for callers
     //                         such as SteamTokenLogin
+    public static final class ExecResult {
+        public final int exitCode;
+        public final String output;
+
+        public ExecResult(int exitCode, String output) {
+            this.exitCode = exitCode;
+            this.output = output == null ? "" : output;
+        }
+    }
+
     public static String execWithOutput(String command, String[] envp, File workingDir, boolean includeStderr) {
         return execWithOutput(command, envp, workingDir, includeStderr, -1);
     }
 
     public static String execWithOutput(String command, String[] envp, File workingDir, boolean includeStderr, int timeoutSeconds) {
+        return execWithOutputResult(command, envp, workingDir, includeStderr, timeoutSeconds).output;
+    }
+
+    /** Receives each captured stdout/stderr line while the process is still running. */
+    public interface LineListener {
+        void onLine(String line);
+    }
+
+    public static ExecResult execWithOutputResult(String command, String[] envp, File workingDir, boolean includeStderr, int timeoutSeconds) {
+        return execWithOutputResult(command, envp, workingDir, includeStderr, timeoutSeconds, null);
+    }
+
+    public static ExecResult execWithOutputResult(String command, String[] envp, File workingDir, boolean includeStderr, int timeoutSeconds, LineListener listener) {
         StringBuilder output = new StringBuilder();
         final StringBuilder stdoutBuf = new StringBuilder();
         final StringBuilder stderrBuf = new StringBuilder();
         Thread stdoutDrainer = null;
         Thread stderrDrainer = null;
+        int exitCode = -1;
         try {
             if (BuildConfig.MODERN_ANDROID) command = "/system/bin/linker64 " + command;
 
@@ -229,7 +253,15 @@ public abstract class ProcessHelper {
             stdoutDrainer = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(stdoutStream))) {
                     String l;
-                    while ((l = r.readLine()) != null) stdoutBuf.append(l).append("\n");
+                    while ((l = r.readLine()) != null) {
+                        stdoutBuf.append(l).append("\n");
+                        if (listener != null) {
+                            try {
+                                listener.onLine(l);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
                 } catch (IOException ignored) {}
             }, "stdout-drainer");
             stdoutDrainer.setDaemon(true);
@@ -240,7 +272,15 @@ public abstract class ProcessHelper {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(stderrStream))) {
                     String l;
                     while ((l = r.readLine()) != null) {
-                        if (includeStderr) stderrBuf.append(l).append("\n");
+                        if (includeStderr) {
+                            stderrBuf.append(l).append("\n");
+                            if (listener != null) {
+                                try {
+                                    listener.onLine(l);
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
                     }
                 } catch (IOException ignored) {}
             }, "stderr-drainer");
@@ -257,9 +297,12 @@ public abstract class ProcessHelper {
                         Thread.currentThread().interrupt();
                     }
                     output.append("Error: Process timeout after ").append(timeoutSeconds).append(" seconds");
+                    exitCode = 124;
+                } else {
+                    exitCode = process.exitValue();
                 }
             } else {
-                process.waitFor();
+                exitCode = process.waitFor();
             }
 
             try { stdoutStream.close(); } catch (IOException ignored) {}
@@ -281,7 +324,7 @@ public abstract class ProcessHelper {
             output.append("Error: ").append(e.getMessage());
         }
 
-        return output.toString().trim();
+        return new ExecResult(exitCode, output.toString().trim());
     }
 
     public static class ProcessInfo {

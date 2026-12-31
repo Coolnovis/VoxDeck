@@ -206,4 +206,119 @@ class VoxDeckSpeechBridgeServerTest {
         )
         assertEquals(null, queue.pollImmediate())
     }
+
+    @Test
+    fun `progress message dispatches percent without speech`() {
+        val percents = mutableListOf<Int>()
+        var spoken = false
+
+        val ok = VoxDeckSpeechBridgeServer.handleJsonLine(
+            line = """{"op":"progress","source":"wine-access","token":"abc","percent":35}""",
+            expectedToken = "abc",
+            onSpeak = { _, _ -> spoken = true },
+            onCancel = {},
+            onProgress = { percents.add(it) },
+        )
+
+        assertTrue(ok)
+        assertEquals(listOf(35), percents)
+        assertFalse(spoken)
+    }
+
+    @Test
+    fun `progress step beep and spoken percent both dispatch`() {
+        val percents = mutableListOf<Int>()
+        val spoken = mutableListOf<Pair<String, Boolean>>()
+        var cancelled = false
+
+        val lines = listOf(
+            """{"op":"progress","source":"wine-access","token":"abc","percent":40}""",
+            """{"op":"speak","source":"wine-access","token":"abc","interrupt":false,"text":"Progress: 40 percent"}""",
+        )
+        for (line in lines) {
+            val ok = VoxDeckSpeechBridgeServer.handleJsonLine(
+                line = line,
+                expectedToken = "abc",
+                onSpeak = { text, interrupt -> spoken.add(text to interrupt) },
+                onCancel = { cancelled = true },
+                onProgress = { percents.add(it) },
+            )
+            assertTrue(ok)
+        }
+
+        assertEquals(listOf(40), percents)
+        assertEquals(listOf("Progress: 40 percent" to false), spoken)
+        assertFalse(cancelled)
+    }
+
+    @Test
+    fun `progress mode both plays one beep and speaks the percent`() {
+        val percents = mutableListOf<Int>()
+        val spoken = mutableListOf<Pair<String, Boolean>>()
+        var cancelled = false
+
+        val ok = VoxDeckSpeechBridgeServer.handleJsonLine(
+            line = """{"op":"progress","source":"wine-access","token":"abc","percent":30,"mode":"both"}""",
+            expectedToken = "abc",
+            onSpeak = { text, interrupt -> spoken.add(text to interrupt) },
+            onCancel = { cancelled = true },
+            onProgress = { percents.add(it) },
+        )
+
+        assertTrue(ok)
+        assertEquals(listOf(30), percents)
+        assertEquals(listOf("Progress: 30 percent" to false), spoken)
+        assertFalse(cancelled)
+    }
+
+    @Test
+    fun `progress mode beep plays one beep and does not speak`() {
+        val percents = mutableListOf<Int>()
+        val spoken = mutableListOf<Pair<String, Boolean>>()
+
+        val ok = VoxDeckSpeechBridgeServer.handleJsonLine(
+            line = """{"op":"progress","source":"wine-access","token":"abc","percent":60,"mode":"beep"}""",
+            expectedToken = "abc",
+            onSpeak = { text, interrupt -> spoken.add(text to interrupt) },
+            onCancel = {},
+            onProgress = { percents.add(it) },
+        )
+
+        assertTrue(ok)
+        assertEquals(listOf(60), percents)
+        assertTrue(spoken.isEmpty())
+    }
+
+    @Test
+    fun `progress mode speech speaks the percent and does not beep`() {
+        val percents = mutableListOf<Int>()
+        val spoken = mutableListOf<Pair<String, Boolean>>()
+
+        val ok = VoxDeckSpeechBridgeServer.handleJsonLine(
+            line = """{"op":"progress","source":"wine-access","token":"abc","percent":70,"mode":"speech"}""",
+            expectedToken = "abc",
+            onSpeak = { text, interrupt -> spoken.add(text to interrupt) },
+            onCancel = {},
+            onProgress = { percents.add(it) },
+        )
+
+        assertTrue(ok)
+        assertTrue(percents.isEmpty())
+        assertEquals(listOf("Progress: 70 percent" to false), spoken)
+    }
+
+    @Test
+    fun `progress message with percent out of range is ignored`() {
+        val percents = mutableListOf<Int>()
+
+        VoxDeckSpeechBridgeServer.handleJsonLine(
+            line = """{"op":"progress","source":"wine-access","percent":150}""",
+            expectedToken = "",
+            onSpeak = { _, _ -> },
+            onCancel = {},
+            onProgress = { percents.add(it) },
+        )
+
+        assertTrue(percents.isEmpty())
+    }
 }

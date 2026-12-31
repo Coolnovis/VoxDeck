@@ -83,6 +83,13 @@ static inline BOOL wine_access_process_hook_excluded(const WineAccessHookExclusi
 // Hook attachment fails closed, independently of the reader's slower /proc
 // discovery: with exclusions configured, a target whose image cannot be
 // identified is treated as excluded. Both hook hosts use this guard.
+static inline BOOL wine_access_hooks_allowed_image(const WineAccessHookExclusions *list,
+                                                   const WCHAR *path) {
+  if (!list || !list->count) return TRUE;
+  if (!path || !*path) return FALSE;
+  return !wine_access_hook_exclusions_match(list, path);
+}
+
 static inline BOOL wine_access_hooks_allowed(const WineAccessHookExclusions *list,
                                              HANDLE process) {
   if (!list || !list->count) return TRUE;
@@ -90,5 +97,5 @@ static inline BOOL wine_access_hooks_allowed(const WineAccessHookExclusions *lis
   WCHAR path[4096];
   DWORD length = ARRAYSIZE(path);
   if (!QueryFullProcessImageNameW(process, 0, path, &length)) return FALSE;
-  return !wine_access_hook_exclusions_match(list, path);
+  return wine_access_hooks_allowed_image(list, path);
 }
