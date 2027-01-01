@@ -461,13 +461,23 @@ public abstract class ProcessHelper {
 
     private static void createDebugThread(final InputStream inputStream) {
         Executors.newSingleThreadExecutor().execute(() -> {
+            boolean callbackErrorLogged = false;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (PRINT_DEBUG) System.out.println(line);
                     synchronized (debugCallbacks) {
                         if (!debugCallbacks.isEmpty()) {
-                            for (Callback<String> callback : debugCallbacks) callback.call(line);
+                            for (Callback<String> callback : debugCallbacks) {
+                                try {
+                                    callback.call(line);
+                                } catch (Exception e) {
+                                    if (!callbackErrorLogged) {
+                                        callbackErrorLogged = true;
+                                        Log.w("ProcessHelper", "Debug callback failed: " + e);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -483,6 +493,7 @@ public abstract class ProcessHelper {
 
     private static void createDebugThread(final InputStream inputStream, final String streamType, final int pid) {
         Executors.newSingleThreadExecutor().execute(() -> {
+            boolean callbackErrorLogged = false;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
@@ -497,7 +508,16 @@ public abstract class ProcessHelper {
                     if (PRINT_DEBUG) System.out.println(line);
                     synchronized (debugCallbacks) {
                         if (!debugCallbacks.isEmpty()) {
-                            for (Callback<String> callback : debugCallbacks) callback.call(line);
+                            for (Callback<String> callback : debugCallbacks) {
+                                try {
+                                    callback.call(line);
+                                } catch (Exception e) {
+                                    if (!callbackErrorLogged) {
+                                        callbackErrorLogged = true;
+                                        Log.w("ProcessHelper", "Debug callback failed: " + e);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
