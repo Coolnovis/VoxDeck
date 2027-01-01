@@ -78,7 +78,7 @@ fun AccessibilityModsTab(
     var isSyncing by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var latestVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var pendingUninstall by remember { mutableStateOf<Pair<AccessibilityModRecipe, File>?>(null) }
+    var pendingUninstall by remember { mutableStateOf<Triple<AccessibilityModRecipe, File, LibraryItem?>?>(null) }
     var helpTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
 
     // Installs run in AccessibilityModInstallController (kept alive by its foreground service),
@@ -252,6 +252,17 @@ fun AccessibilityModsTab(
                         val installedRec = remember(recipe.id, installDir, refreshTick) {
                             installDir?.let { AccessibilityModInstaller.getInstalledRecord(it, recipe.id) }
                         }
+                        LaunchedEffect(recipe.id, installDir, installedRec?.versionTag) {
+                            if (recipe.loader == ModLoaderType.LOVELY && installDir != null && installedRec != null) {
+                                val migrated = AccessibilityModInstaller.migrateLegacyLovelyInstall(
+                                    context = context,
+                                    recipe = recipe,
+                                    libraryItem = matchedItem,
+                                    gameDir = installDir,
+                                )
+                                if (migrated) refreshTick++
+                            }
+                        }
                         val latestTag = latestVersions[recipe.id]
 
                         ModRecipeCard(
@@ -293,7 +304,7 @@ fun AccessibilityModsTab(
                             },
                             onUninstallMod = {
                                 val dir = installDir ?: return@ModRecipeCard
-                                pendingUninstall = recipe to dir
+                                pendingUninstall = Triple(recipe, dir, matchedItem)
                             },
                             onOpenModRepo = {
                                 if (recipe.loader == ModLoaderType.PATCH) {
@@ -545,7 +556,7 @@ fun AccessibilityModsTab(
         }
     }
 
-    pendingUninstall?.let { (recipe, dir) ->
+    pendingUninstall?.let { (recipe, dir, item) ->
         AlertDialog(
             onDismissRequest = { pendingUninstall = null },
             title = { Text("Uninstall ${recipe.modName}?") },
@@ -560,7 +571,7 @@ fun AccessibilityModsTab(
                         statusMessage = "Uninstalling ${recipe.modName}..."
                         VoxDeckSpeechRouter.announce(statusMessage)
                         scope.launch {
-                            val res = AccessibilityModInstaller.uninstallRecipe(dir, recipe.id)
+                            val res = AccessibilityModInstaller.uninstallRecipe(dir, recipe.id, recipe, context, item)
                             busyId = null
                             res.onSuccess { msg ->
                                 refreshTick++

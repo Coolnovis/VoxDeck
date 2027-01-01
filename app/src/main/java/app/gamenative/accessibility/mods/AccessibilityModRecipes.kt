@@ -41,6 +41,10 @@ data class AccessibilityModRecipe(
     /** For [ModLoaderType.PATCH] recipes: the zip that copies over the game folder, and its folder inside the zip. */
     val directUrl: String = "",
     val patchFolder: String = "patch",
+    /** For [ModLoaderType.LOVELY] recipes: mods folder relative to the Wine user's home. */
+    val userModsDir: String = "",
+    /** For [ModLoaderType.LOVELY] recipes: the mod's top-level folder inside [userModsDir]. */
+    val modFolder: String = "",
 )
 
 object AccessibilityModRecipes {
@@ -95,6 +99,8 @@ object AccessibilityModRecipes {
                     notes = obj.optString("notes", ""),
                     directUrl = obj.optString("directUrl", "").trim(),
                     patchFolder = obj.optString("patchFolder", "patch").ifBlank { "patch" },
+                    userModsDir = obj.optString("userModsDir", "").trim(),
+                    modFolder = obj.optString("modFolder", "").trim(),
                 ),
             )
         }
