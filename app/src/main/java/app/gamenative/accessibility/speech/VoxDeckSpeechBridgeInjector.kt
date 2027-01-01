@@ -604,7 +604,7 @@ object VoxDeckSpeechBridgeInjector {
         return true
     }
 
-    private fun registerAutoStartAndSapi(winePrefix: File, isWin64: Boolean) {
+    internal fun registerAutoStartAndSapi(winePrefix: File, isWin64: Boolean) {
         val systemReg = File(winePrefix, "system.reg")
         if (!systemReg.isFile) {
             Timber.d("[VoxDeckBridge] system.reg not yet created at %s; skipping registry registration", systemReg.absolutePath)
@@ -615,16 +615,24 @@ object VoxDeckSpeechBridgeInjector {
                 editor.setCreateKeyIfNotExist(true)
                 editor.setStringValue(RUN_REG_KEY, "VoxDeckWineAccess", WINE_ACCESS_WIN_PATH)
 
+                // Registry default values must use null for the unnamed value. Older builds
+                // passed "" which wrote a literal empty-named value that COM ignored, leaving
+                // Wine's builtin SAPI in place. Clean that value up as prefixes are repaired.
+                fun setDefault(key: String, value: String) {
+                    editor.removeValue(key, "")
+                    editor.setStringValue(key, null, value)
+                }
+
                 // Register CLSID_SpVoice and ProgID SAPI.SpVoice for SAPI 5 COM and VB6 CreateObject games.
                 val spVoiceClsid = "{96749377-3391-11D2-9EE3-00C04F797396}"
-                editor.setStringValue("Software\\Classes\\SAPI.SpVoice", "", "VoxDeck SpVoice")
-                editor.setStringValue("Software\\Classes\\SAPI.SpVoice\\CLSID", "", spVoiceClsid)
-                editor.setStringValue("Software\\Classes\\CLSID\\$spVoiceClsid", "", "VoxDeck SpVoice")
-                editor.setStringValue("Software\\Classes\\CLSID\\$spVoiceClsid\\InprocServer32", "", "C:\\windows\\system32\\sapi.dll")
+                setDefault("Software\\Classes\\SAPI.SpVoice", "VoxDeck SpVoice")
+                setDefault("Software\\Classes\\SAPI.SpVoice\\CLSID", spVoiceClsid)
+                setDefault("Software\\Classes\\CLSID\\$spVoiceClsid", "VoxDeck SpVoice")
+                setDefault("Software\\Classes\\CLSID\\$spVoiceClsid\\InprocServer32", "C:\\windows\\system32\\sapi.dll")
                 editor.setStringValue("Software\\Classes\\CLSID\\$spVoiceClsid\\InprocServer32", "ThreadingModel", "Both")
                 if (isWin64) {
-                    editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid", "", "VoxDeck SpVoice")
-                    editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid\\InprocServer32", "", "C:\\windows\\syswow64\\sapi.dll")
+                    setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid", "VoxDeck SpVoice")
+                    setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid\\InprocServer32", "C:\\windows\\syswow64\\sapi.dll")
                     editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid\\InprocServer32", "ThreadingModel", "Both")
                 }
 
@@ -633,16 +641,40 @@ object VoxDeckSpeechBridgeInjector {
                 // every Speak; without it they give up and say nothing. The bridge's stream stays
                 // empty because the text has already gone to the screen reader.
                 val spMemoryStreamClsid = "{5FB7EF7D-DFF4-468A-B6B7-2FCBD188F994}"
-                editor.setStringValue("Software\\Classes\\SAPI.SpMemoryStream", "", "VoxDeck SpMemoryStream")
-                editor.setStringValue("Software\\Classes\\SAPI.SpMemoryStream\\CLSID", "", spMemoryStreamClsid)
-                editor.setStringValue("Software\\Classes\\CLSID\\$spMemoryStreamClsid", "", "VoxDeck SpMemoryStream")
-                editor.setStringValue("Software\\Classes\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "", "C:\\windows\\system32\\sapi.dll")
+                setDefault("Software\\Classes\\SAPI.SpMemoryStream", "VoxDeck SpMemoryStream")
+                setDefault("Software\\Classes\\SAPI.SpMemoryStream\\CLSID", spMemoryStreamClsid)
+                setDefault("Software\\Classes\\CLSID\\$spMemoryStreamClsid", "VoxDeck SpMemoryStream")
+                setDefault("Software\\Classes\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "C:\\windows\\system32\\sapi.dll")
                 editor.setStringValue("Software\\Classes\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "ThreadingModel", "Both")
                 if (isWin64) {
-                    editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid", "", "VoxDeck SpMemoryStream")
-                    editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "", "C:\\windows\\syswow64\\sapi.dll")
+                    setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid", "VoxDeck SpMemoryStream")
+                    setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "C:\\windows\\syswow64\\sapi.dll")
                     editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "ThreadingModel", "Both")
                 }
+
+                // Prism enumerates voices through Wine's builtin SpObjectTokenCategory before
+                // it calls the SpVoice implementation above. Register one VoxDeck token so the
+                // enumeration succeeds and Prism selects it; the bridge accepts SetVoice and
+                // still sends Speak text to the screen reader.
+                val tokenId = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck"
+                fun registerVoiceToken(root: String) {
+                    val voicesKey = "$root\\Microsoft\\Speech\\Voices"
+                    val tokenKey = "$voicesKey\\Tokens\\VoxDeck"
+                    setDefault(tokenKey, "VoxDeck")
+                    editor.setStringValue(tokenKey, "CLSID", spVoiceClsid)
+                    editor.setStringValue(tokenKey, "Language", "409")
+                    editor.setStringValue(tokenKey, "409", "VoxDeck")
+                    val attributes = "$tokenKey\\Attributes"
+                    editor.setStringValue(attributes, "Age", "Adult")
+                    editor.setStringValue(attributes, "Gender", "Female")
+                    editor.setStringValue(attributes, "Language", "409")
+                    editor.setStringValue(attributes, "Name", "VoxDeck")
+                    editor.setStringValue(attributes, "Vendor", "VoxDeck")
+                    editor.setStringValue(voicesKey, "DefaultTokenId", tokenId)
+                    editor.setStringValue(voicesKey, "DefaultDefaultTokenId", tokenId)
+                }
+                registerVoiceToken("Software")
+                if (isWin64) registerVoiceToken("Software\\Wow6432Node")
             }
         } catch (e: Exception) {
             Timber.w(e, "[VoxDeckBridge] Failed to register VoxDeckWineAccess/SAPI in system.reg")

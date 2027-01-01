@@ -2,6 +2,7 @@ package app.gamenative.accessibility.speech
 
 import app.gamenative.accessibility.agm.AudiogameInstaller
 import app.gamenative.accessibility.agm.AudiogameSetupRunner
+import com.winlator.core.WineRegistryEditor
 import com.winlator.core.envvars.EnvVars
 import java.io.File
 import java.nio.file.Files
@@ -130,6 +131,54 @@ class VoxDeckSpeechBridgeInjectorTest {
             assertTrue(sleeps.contains(5_000L))
         } finally {
             prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sapi registry repairs default values and registers a VoxDeck voice token`() {
+        val root = Files.createTempDirectory("voxdeck-sapi-registry").toFile()
+        try {
+            val prefix = File(root, ".wine").apply { mkdirs() }
+            val spVoiceClsid = "{96749377-3391-11D2-9EE3-00C04F797396}"
+            val systemReg = File(prefix, "system.reg")
+            systemReg.writeText(
+                "WINE REGISTRY Version 2\n\n" +
+                    "[Software\\\\Classes\\\\CLSID\\\\$spVoiceClsid\\\\InprocServer32]\n" +
+                    "@=\"C:\\\\windows\\\\system32\\\\Speech\\\\Common\\\\sapi.dll\"\n" +
+                    "\"\"=\"C:\\\\windows\\\\system32\\\\sapi.dll\"\n",
+            )
+
+            VoxDeckSpeechBridgeInjector.registerAutoStartAndSapi(prefix, isWin64 = true)
+
+            WineRegistryEditor(systemReg).use { editor ->
+                val inprocKey = "Software\\Classes\\CLSID\\$spVoiceClsid\\InprocServer32"
+                assertEquals("C:\\windows\\system32\\sapi.dll", editor.getStringValue(inprocKey, null))
+                assertNull(
+                    "the stale empty-named value must be removed",
+                    editor.getStringValue(inprocKey, ""),
+                )
+                assertEquals("Both", editor.getStringValue(inprocKey, "ThreadingModel"))
+                assertEquals("VoxDeck SpVoice", editor.getStringValue("Software\\Classes\\SAPI.SpVoice", null))
+                assertEquals(spVoiceClsid, editor.getStringValue("Software\\Classes\\SAPI.SpVoice\\CLSID", null))
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid\\InprocServer32", null),
+                )
+
+                val voicesKey = "Software\\Microsoft\\Speech\\Voices"
+                val tokenKey = "$voicesKey\\Tokens\\VoxDeck"
+                assertEquals("VoxDeck", editor.getStringValue(tokenKey, null))
+                assertEquals(spVoiceClsid, editor.getStringValue(tokenKey, "CLSID"))
+                assertEquals("409", editor.getStringValue(tokenKey, "Language"))
+                assertEquals("409", editor.getStringValue("$tokenKey\\Attributes", "Language"))
+                assertEquals(
+                    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck",
+                    editor.getStringValue(voicesKey, "DefaultDefaultTokenId"),
+                )
+                assertEquals("VoxDeck", editor.getStringValue("Software\\Wow6432Node\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck", null))
+            }
+        } finally {
+            root.deleteRecursively()
         }
     }
 
