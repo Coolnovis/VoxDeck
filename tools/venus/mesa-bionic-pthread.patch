@@ -1,0 +1,17 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1677,9 +1677,11 @@
+ with_c11_threads = false
+ if cc.has_function('thrd_create', prefix: '#include <threads.h>')
+   if with_platform_android
+-    # Current only Android's c11 <threads.h> are verified
+-    pre_args += '-DHAVE_THRD_CREATE'
+-    with_c11_threads = true
++    # VoxDeck's modern flavor supports Android 10 (API 29), but bionic's native C11
++    # threads (thrd_create@LIBC_R, ...) start at API 30. Keep Mesa's pthread-based
++    # C11 threads emulation (as the API 29 Android build used) so the API 35 ICD
++    # still loads on API 29; the Venus ICD only needs API 35 for its Vulkan version
++    # and extension whitelist.
+   endif
+ endif
+ 

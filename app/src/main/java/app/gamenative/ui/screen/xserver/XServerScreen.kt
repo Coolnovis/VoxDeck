@@ -2757,9 +2757,9 @@ fun XServerScreen(
                             RedistComponents.applyForLaunch(container, appId)
 
                             // Mali Venus (X11 and Gamescope) extracts the DXVK-Sarek Mali build
-                            // instead of the configured DXVK (see MaliVenus.venusDxvk); stage it
-                            // before DXVK is extracted and before extractGraphicsDriverFiles
-                            // reads the config.
+                            // for DXVK 1.x/2.x and keeps the configured DXVK 3.x build (see
+                            // MaliVenus.venusDxvk); stage it before DXVK is extracted and
+                            // before extractGraphicsDriverFiles reads the config.
                             val venusDxvk = MaliVenus.venusDxvk(
                                 MaliVenus.decide(
                                     context,
@@ -2767,6 +2767,7 @@ fun XServerScreen(
                                     container.getContainerVariant().equals(Container.GLIBC, ignoreCase = true),
                                 ).venusActive,
                                 xServerState.value.dxwrapper,
+                                xServerState.value.dxwrapperConfig?.get("version"),
                             )
                             if (venusDxvk != null) {
                                 val config = DXVKHelper.parseConfig(xServerState.value.dxwrapperConfig?.toString())

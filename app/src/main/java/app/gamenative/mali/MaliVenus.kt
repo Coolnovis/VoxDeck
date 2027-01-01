@@ -123,23 +123,43 @@ object MaliVenus {
      * to keep the configured wrapper unchanged. Applies to every Mali Venus route: X11 and
      * Gamescope (Venus on).
      *
-     * The Venus ICD sends DXVK's SPIR-V to the phone's Mali driver directly; the bionic Vulkan
-     * wrapper's SPIR-V passes never run there. DXVK 1.10.x wraps every texture fetch in an
-     * OpSelect whose condition is an OpConstantComposite bool vector built from a specialization
-     * constant. The Mali shader compiler miscompiles that vector: the fetch reads as unbound and
-     * returns zero, so the frame DXVK presents is black. The wrapper works around it with
-     * SPIRV-Tools' FixMaliSpecConstantCompositePass; DXVK-Sarek's Mali build avoids the pattern
-     * (it disables the unbound-texture optimization for vendor ID 0x13B5, which Venus reports
-     * from the host GPU). Only a Mali Venus session changes: non-Mali GPUs and non-Venus
-     * sessions keep the configured wrapper, and wrappers that are not DXVK (WineD3D, VKD3D,
-     * CNC DDraw) are left alone.
+     * DXVK 1.x uses the Sarek Mali build. The Venus ICD sends DXVK's SPIR-V to the phone's Mali
+     * driver directly; the bionic Vulkan wrapper's SPIR-V passes never run there. DXVK 1.10.x
+     * wraps every texture fetch in an OpSelect whose condition is an OpConstantComposite bool
+     * vector built from a specialization constant. The Mali shader compiler miscompiles that
+     * vector: the fetch reads as unbound and returns zero, so the frame DXVK presents is black.
+     * The wrapper works around it with SPIRV-Tools' FixMaliSpecConstantCompositePass;
+     * DXVK-Sarek's Mali build avoids the pattern (it disables the unbound-texture optimization
+     * for vendor ID 0x13B5, which Venus reports from the host GPU).
+     *
+     * DXVK 2.x and newer keep the configured build: they require Vulkan 1.3, and the ICD built
+     * by tools/venus/build-icd.sh for Android API 35 reports Vulkan 1.3.354 (the old API 29
+     * build reported 1.1.354, so DXVK 2.0+ dropped Venus). They do not use the 1.10.x pattern,
+     * and the Mali compat layer reports and emulates the features they require, including
+     * dual-source blending. [dxvkVersion] is the configured version (dxwrapperConfig
+     * "version"); when it is empty the version suffix of [dxwrapper] is used. Only a Mali Venus
+     * session changes: non-Mali GPUs and non-Venus sessions keep the configured wrapper, and
+     * wrappers that are not DXVK (WineD3D, VKD3D, CNC DDraw) are left alone.
      */
     @JvmStatic
-    fun venusDxvk(venusActive: Boolean, dxwrapper: String): String? {
+    fun venusDxvk(venusActive: Boolean, dxwrapper: String, dxvkVersion: String? = null): String? {
         if (!venusActive) return null
         val id = dxwrapper.trim().lowercase()
         if (!id.startsWith("dxvk")) return null
+        if (isDxvk2OrNewer(id, dxvkVersion)) return null
         return if (id == VENUS_DXVK) null else VENUS_DXVK
+    }
+
+    /** True when the configured or id version is DXVK 2.x or newer (e.g. "2.7.1-1-gplasync-0"). */
+    private fun isDxvk2OrNewer(dxwrapperId: String, dxvkVersion: String?): Boolean {
+        val versions = listOf(
+            dxvkVersion?.trim()?.removePrefix("dxvk-"),
+            dxwrapperId.removePrefix("dxvk-"),
+        )
+        return versions.any { version ->
+            val major = version?.substringBefore('.')?.toIntOrNull()
+            major != null && major >= 2
+        }
     }
 
     /**

@@ -153,13 +153,20 @@ class MaliVenusTest {
     }
 
     @Test
-    fun `venus sessions use the dxvk sarek mali build and other sessions keep their dxvk`() {
+    fun `venus sessions use the dxvk sarek mali build for dxvk 1x and keep dxvk 2x or newer`() {
         // X11 and Gamescope Venus both bypass the wrapper SPIR-V pass (the Venus ICD drives the
-        // Mali driver directly), so both use the Mali DXVK build.
+        // Mali driver directly), so DXVK 1.x uses the Mali Sarek build for the 1.10.x shader bug.
         assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-async-1.10.3"))
         assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk"))
         assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-1.10.3"))
-        assertEquals("dxvk-1.11.1-sarek", MaliVenus.venusDxvk(venusActive = true, dxwrapper = "DXVK-2.4.1-gplasync"))
+        // DXVK 2.x and 3.x keep the configured build on Venus: the API 35 Venus ICD reports
+        // Vulkan 1.3.354, so both as an id and as a config version they stay as configured.
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "DXVK-2.4.1-gplasync"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-2.7.1-1-gplasync-0"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk", dxvkVersion = "2.7.1-1-gplasync-0"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-3.2.1-1-gplasync-0"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk", dxvkVersion = "3.2.1-1-gplasync-0"))
+        assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-3.1.1-0"))
         // Already on the Mali build: no change, so the session does not re-extract DXVK.
         assertNull(MaliVenus.venusDxvk(venusActive = true, dxwrapper = "dxvk-1.11.1-sarek"))
         // Venus off and non-DXVK wrappers keep what is configured.
