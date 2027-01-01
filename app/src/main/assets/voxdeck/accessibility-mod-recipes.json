@@ -135,6 +135,7 @@
       "modRepo": "bradjrenshaw/blindfold",
       "modAssetPattern": "*.zip",
       "wineDllOverrides": "version=n,b",
+      "sapiBridge": true,
       "userModsDir": "AppData/Roaming/Balatro/Mods",
       "modFolder": "Blindfold",
       "notes": "Installs Lovely Injector into the game folder and the Blindfold accessibility mod into AppData/Roaming/Balatro/Mods/Blindfold."

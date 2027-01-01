@@ -388,6 +388,24 @@ class AccessibilityModsTest {
     }
 
     @Test
+    fun `sapi bridge opt-in is false by default and true only for Balatro`() {
+        val recipesFile = File("src/main/assets/voxdeck/accessibility-mod-recipes.json")
+        val recipes = AccessibilityModRecipes.parseJson(recipesFile.readText())
+        val balatro = recipes.firstOrNull { it.id == "balatro-blindfold" }
+        assertNotNull(balatro)
+        assertTrue(balatro!!.sapiBridge)
+        assertTrue(
+            "Only Balatro should opt in to the SAPI bridge",
+            recipes.filter { it.id != "balatro-blindfold" }.none { it.sapiBridge },
+        )
+
+        val defaultRecipe = AccessibilityModRecipes.parseJson(
+            """{"recipes":[{"id":"other","gameName":"Other","modRepo":"a/b","modAssetPattern":"*.zip"}]}""",
+        ).single()
+        assertFalse(defaultRecipe.sapiBridge)
+    }
+
+    @Test
     fun `matches steam library item by appId and non-steam item by normalized title`() {
         val catalog = listOf(
             BlindAccessibleGame(

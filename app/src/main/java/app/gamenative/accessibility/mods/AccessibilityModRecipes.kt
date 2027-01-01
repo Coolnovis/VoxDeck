@@ -41,6 +41,8 @@ data class AccessibilityModRecipe(
     /** For [ModLoaderType.PATCH] recipes: the zip that copies over the game folder, and its folder inside the zip. */
     val directUrl: String = "",
     val patchFolder: String = "patch",
+    /** True when this game needs VoxDeck's native sapi.dll bridge via sapi=n,b. */
+    val sapiBridge: Boolean = false,
     /** For [ModLoaderType.LOVELY] recipes: mods folder relative to the Wine user's home. */
     val userModsDir: String = "",
     /** For [ModLoaderType.LOVELY] recipes: the mod's top-level folder inside [userModsDir]. */
@@ -99,6 +101,7 @@ object AccessibilityModRecipes {
                     notes = obj.optString("notes", ""),
                     directUrl = obj.optString("directUrl", "").trim(),
                     patchFolder = obj.optString("patchFolder", "patch").ifBlank { "patch" },
+                    sapiBridge = obj.optBoolean("sapiBridge", false),
                     userModsDir = obj.optString("userModsDir", "").trim(),
                     modFolder = obj.optString("modFolder", "").trim(),
                 ),

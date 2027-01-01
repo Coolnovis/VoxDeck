@@ -2804,6 +2804,8 @@ fun XServerScreen(
                                 envVars = envVars,
                                 isWin64 = xServerState.value.wineInfo.isWin64,
                                 screenReaderSpoof = container.getExtra("screenReaderSpoof", "NVDA"),
+                                appId = appId,
+                                container = container,
                             )
                             app.gamenative.accessibility.jvpa.JvpaLanguage.applyLaunchEnvironment(
                                 context = context,
@@ -5113,6 +5115,12 @@ private fun setupXEnvironment(
         if (!container.isLaunchRealSteam && !container.isLaunchBionicSteam) envVars.put("PROTON_DISABLE_LSTEAMCLIENT", "1")
 
         envVars.putAll(container.envVars)
+        app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.applySapiOverrideForGame(
+            context = context,
+            envVars = envVars,
+            appId = appId,
+            container = container,
+        )
         if (container.isLoadMods && !bootToContainer && !testGraphics) ModDllOverrides.apply(container, envVars)
         StoreLaunch.applyEnvironment(envVars, storeLaunchEnvironment)
         immersiveHooks?.windowsVr?.afterContainerEnvironmentMerged(envVars, container)
@@ -5309,6 +5317,12 @@ private fun setupXEnvironment(
         MaliVenus.applyNormalEnv(envVars)
     }
 
+    app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.applySapiOverrideForGame(
+        context = context,
+        envVars = envVars,
+        appId = appId,
+        container = container,
+    )
     guestProgramLauncherComponent.envVars = EnvVars().apply { putAll(envVars) }
 
     val gameTerminationCallback = Callback<Int> { status ->

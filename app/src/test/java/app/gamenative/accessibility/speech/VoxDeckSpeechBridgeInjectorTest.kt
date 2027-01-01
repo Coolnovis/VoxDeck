@@ -2,6 +2,10 @@ package app.gamenative.accessibility.speech
 
 import app.gamenative.accessibility.agm.AudiogameInstaller
 import app.gamenative.accessibility.agm.AudiogameSetupRunner
+import app.gamenative.accessibility.mods.AccessibilityModInstaller
+import app.gamenative.accessibility.mods.AccessibilityModRecipes
+import app.gamenative.accessibility.mods.InstalledModRecord
+import com.winlator.core.WineRegistryEditor
 import com.winlator.core.envvars.EnvVars
 import java.io.File
 import java.nio.file.Files
@@ -130,6 +134,77 @@ class VoxDeckSpeechBridgeInjectorTest {
             assertTrue(sleeps.contains(5_000L))
         } finally {
             prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sapi registry repairs default values and registers a VoxDeck voice token`() {
+        val root = Files.createTempDirectory("voxdeck-sapi-registry").toFile()
+        try {
+            val prefix = File(root, ".wine").apply { mkdirs() }
+            val spVoiceClsid = "{96749377-3391-11D2-9EE3-00C04F797396}"
+            val systemReg = File(prefix, "system.reg")
+            systemReg.writeText(
+                "WINE REGISTRY Version 2\n\n" +
+                    "[Software\\\\Classes\\\\CLSID\\\\$spVoiceClsid\\\\InprocServer32]\n" +
+                    "@=\"C:\\\\windows\\\\system32\\\\Speech\\\\Common\\\\sapi.dll\"\n" +
+                    "\"\"=\"C:\\\\windows\\\\system32\\\\sapi.dll\"\n",
+            )
+
+            VoxDeckSpeechBridgeInjector.registerAutoStartAndSapi(prefix, isWin64 = true)
+
+            WineRegistryEditor(systemReg).use { editor ->
+                val inprocKey = "Software\\Classes\\CLSID\\$spVoiceClsid\\InprocServer32"
+                assertEquals("C:\\windows\\system32\\sapi.dll", editor.getStringValue(inprocKey, null))
+                assertNull(
+                    "the stale empty-named value must be removed",
+                    editor.getStringValue(inprocKey, ""),
+                )
+                assertEquals("Both", editor.getStringValue(inprocKey, "ThreadingModel"))
+                assertEquals("VoxDeck SpVoice", editor.getStringValue("Software\\Classes\\SAPI.SpVoice", null))
+                assertEquals(spVoiceClsid, editor.getStringValue("Software\\Classes\\SAPI.SpVoice\\CLSID", null))
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spVoiceClsid\\InprocServer32", null),
+                )
+
+                val voicesKey = "Software\\Microsoft\\Speech\\Voices"
+                val tokenKey = "$voicesKey\\Tokens\\VoxDeck"
+                assertEquals("VoxDeck", editor.getStringValue(tokenKey, null))
+                assertEquals(spVoiceClsid, editor.getStringValue(tokenKey, "CLSID"))
+                assertEquals("409", editor.getStringValue(tokenKey, "Language"))
+                assertEquals("409", editor.getStringValue("$tokenKey\\Attributes", "Language"))
+                assertEquals(
+                    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck",
+                    editor.getStringValue(voicesKey, "DefaultDefaultTokenId"),
+                )
+                assertEquals("VoxDeck", editor.getStringValue("Software\\Wow6432Node\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck", null))
+
+                val categoryClsid = "{A910187F-0C7A-45AC-92CC-59EDAFB77B53}"
+                val tokenClsid = "{EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}"
+                val streamClsid = "{715D9C59-4442-11D2-9605-00C04F8EE628}"
+                assertEquals(categoryClsid, editor.getStringValue("Software\\Classes\\SAPI.SpObjectTokenCategory\\CLSID", null))
+                assertEquals(tokenClsid, editor.getStringValue("Software\\Classes\\SAPI.SpObjectToken\\CLSID", null))
+                assertEquals(streamClsid, editor.getStringValue("Software\\Classes\\SAPI.SpStream\\CLSID", null))
+                assertEquals(
+                    "C:\\windows\\system32\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\CLSID\\$categoryClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$categoryClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$streamClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "Both",
+                    editor.getStringValue("Software\\Classes\\CLSID\\$tokenClsid\\InprocServer32", "ThreadingModel"),
+                )
+            }
+        } finally {
+            root.deleteRecursively()
         }
     }
 
@@ -765,6 +840,78 @@ class VoxDeckSpeechBridgeInjectorTest {
             assertFalse("startup.log must show only the current session", latest.contains("first session line"))
         } finally {
             prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `container overrides keep winmm and append sapi once`() {
+        val envVars = EnvVars()
+        envVars.putAll("WINEDLLOVERRIDES=winmm=n,b")
+
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+
+        assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+        assertEquals("sapi=n,b", VoxDeckSpeechBridgeInjector.mergeSapiOverride(""))
+    }
+
+    @Test
+    fun `sapi override is not duplicated when already present`() {
+        val envVars = EnvVars()
+        envVars.putAll("WINEDLLOVERRIDES=winmm=n,b;sapi=n,b")
+
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+
+        assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+        assertEquals(
+            "winmm=n,b;SAPI=native,builtin",
+            VoxDeckSpeechBridgeInjector.mergeSapiOverride("winmm=n,b;SAPI=native,builtin"),
+        )
+    }
+
+    @Test
+    fun `sapi override is only added for a game with an installed opt-in recipe`() {
+        val gameDir = Files.createTempDirectory("voxdeck-sapi-recipe").toFile()
+        try {
+            val recipes = AccessibilityModRecipes.parseJson(
+                File("src/main/assets/voxdeck/accessibility-mod-recipes.json").readText(),
+            )
+            val envVars = EnvVars()
+            envVars.putAll("WINEDLLOVERRIDES=winmm=n,b")
+
+            assertFalse(
+                "No installed recipe must not add sapi",
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertEquals("winmm=n,b", envVars.get("WINEDLLOVERRIDES"))
+
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = "balatro-blindfold",
+                    modName = "Blindfold",
+                    versionTag = "v1.3.1",
+                    installedAtMs = 1L,
+                    relativePaths = emptyList(),
+                ),
+            )
+            assertTrue(
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertTrue(
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+
+            val otherGameEnv = EnvVars()
+            otherGameEnv.putAll("WINEDLLOVERRIDES=winmm=n,b")
+            assertFalse(
+                "A different game/container must not add sapi",
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(otherGameEnv, recipes, "STEAM_1113000", gameDir),
+            )
+            assertEquals("winmm=n,b", otherGameEnv.get("WINEDLLOVERRIDES"))
+        } finally {
+            gameDir.deleteRecursively()
         }
     }
 }
