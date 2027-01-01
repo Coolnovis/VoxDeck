@@ -1,0 +1,49 @@
+From 5e335343e8f13618028820bfa500f6fb19a8053e Mon Sep 17 00:00:00 2001
+From: butilly <butilly@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:39:25 +0000
+Subject: [PATCH] crypt32: Close each certificate file descriptor exactly once
+
+---
+ dlls/crypt32/unixlib.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/crypt32/unixlib.c b/dlls/crypt32/unixlib.c
+index 580e53f72bc4..84706cbe7c06 100644
+--- a/dlls/crypt32/unixlib.c
++++ b/dlls/crypt32/unixlib.c
+@@ -503,7 +503,7 @@ static BOOL base64_to_cert( const char *str )
+     return TRUE;
+ }
+ 
+-/* Reads the file fd, and imports any certificates in it into store. */
++/* Consumes fd, and imports any certificates in it into store. */
+ static void import_certs_from_file( int fd )
+ {
+     FILE *fp = fdopen(fd, "r");
+@@ -512,7 +512,11 @@ static void import_certs_from_file( int fd )
+     struct DynamicBuffer saved_cert = { 0, 0, NULL };
+     int num_certs = 0;
+ 
+-    if (!fp) return;
++    if (!fp)
++    {
++        close(fd);
++        return;
++    }
+     TRACE("\n");
+     while (fgets(line, sizeof(line), fp))
+     {
+@@ -602,7 +606,10 @@ static void import_certs_from_path(LPCSTR path, BOOL allow_dir)
+         if (fstat(fd, &st) == 0)
+         {
+             if (S_ISREG(st.st_mode))
++            {
+                 import_certs_from_file(fd);
++                return;
++            }
+             else if (S_ISDIR(st.st_mode))
+             {
+                 if (allow_dir)
+-- 
+2.43.0
+

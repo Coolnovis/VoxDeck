@@ -447,6 +447,13 @@ object PrefManager {
             setPref(PULSEAUDIO_LOW_LATENCY, value)
         }
 
+    private val JVPA_GAME_LANGUAGE = stringPreferencesKey("jvpa_game_language")
+    var jvpaGameLanguage: String
+        get() = getPref(JVPA_GAME_LANGUAGE, "")
+        set(value) {
+            setPref(JVPA_GAME_LANGUAGE, value)
+        }
+
     private val UBISOFT_CLOUD_SAVE_UPLOADS = booleanPreferencesKey("ubisoft_cloud_save_uploads")
     var ubisoftCloudSaveUploads: Boolean
         get() = getPref(UBISOFT_CLOUD_SAVE_UPLOADS, false)

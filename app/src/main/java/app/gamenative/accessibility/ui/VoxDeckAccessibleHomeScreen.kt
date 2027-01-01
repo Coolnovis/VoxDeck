@@ -358,6 +358,18 @@ fun VoxDeckAccessibleHomeScreen(
                     onGameUninstalled = {
                         libraryViewModel.onRefresh()
                     },
+                    onPlayInstalledGame = { installedPath ->
+                        scope.launch {
+                            val appId = withContext(Dispatchers.IO) {
+                                CustomGameScanner.createLibraryItemFromFolder(installedPath)?.appId
+                            }
+                            if (appId != null) {
+                                onClickPlay(appId, false)
+                            } else {
+                                VoxDeckSpeechRouter.announce("Could not launch this game yet. Try refreshing your library.")
+                            }
+                        }
+                    },
                     onAddManualFolder = launchAddLocalFolder,
                 )
 

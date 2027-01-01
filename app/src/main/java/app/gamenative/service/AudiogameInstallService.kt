@@ -118,7 +118,7 @@ class AudiogameInstallService : Service() {
             is GameInstallState.Succeeded -> {
                 postResultNotification(
                     title = state.gameName,
-                    text = "${state.gameName} installed and added to My Library.",
+                    text = state.completionMessage ?: "${state.gameName} installed and added to My Library.",
                 )
                 finishService()
             }

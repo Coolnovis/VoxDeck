@@ -70,9 +70,23 @@ private enum class JvpaFilter(val label: String) {
 @Composable
 fun JvpaGamesTab(
     recipes: List<AudiogameRecipe>,
+    localizations: Map<String, JvpaGameLocalization> = emptyMap(),
     catalogUpdated: Boolean,
+    selectedLanguage: String = JvpaLanguage.ALL_LANGUAGES_CODE,
+    onSelectLanguage: (String) -> Unit = {},
+    updateSummary: JvpaUpdateCheckSummary? = null,
+    isCheckingUpdates: Boolean = false,
+    retroArchNotes: String = "",
+    retroArchFullNews: String = "",
     autoLaunchFolderImport: Boolean,
     onAutoLaunchFolderImportConsumed: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
+    onRefreshUpdateStatusSilently: () -> Unit = {},
+    onUpdateAll: () -> Unit = {},
+    onUpdateAllRetroArch: () -> Unit = {},
+    onOpenSoundSettings: () -> Unit = {},
+    onOpenWhatsNew: (title: String, body: String) -> Unit = { _, _ -> },
+    onPlayInstalledGame: (installedPath: String) -> Unit = {},
     onGameInstalled: (installedPath: String) -> Unit,
     onGameUninstalled: () -> Unit = {},
     onAddManualFolder: () -> Unit,
@@ -90,6 +104,7 @@ fun JvpaGamesTab(
     var installCounter by remember { mutableIntStateOf(0) }
     var romCounter by remember { mutableIntStateOf(0) }
     var pendingRomRecipe by remember { mutableStateOf<AudiogameRecipe?>(null) }
+    var pendingBiosRecipe by remember { mutableStateOf<AudiogameRecipe?>(null) }
 
     val installState by AudiogameInstallController.state.collectAsState()
     val anyInstallRunning = installState is GameInstallState.Running
@@ -104,12 +119,33 @@ fun JvpaGamesTab(
         if (current.key?.collectionDirName != JvpaInstaller.COLLECTION_DIR_NAME) {
             return@LaunchedEffect
         }
+        val isBatch = current.key?.recipeId == JvpaInstaller.RETROARCH_BATCH_ID ||
+            current.key?.recipeId == JvpaInstaller.UPDATE_ALL_BATCH_ID
+        if (isBatch) {
+            when (current) {
+                is GameInstallState.Running -> statusMessage = current.status
+                is GameInstallState.Succeeded -> {
+                    installCounter++
+                    statusMessage = current.completionMessage
+                        ?: "JVPA updates complete."
+                }
+                is GameInstallState.Failed -> {
+                    statusMessage = "JVPA update failed: ${current.message}"
+                }
+                else -> Unit
+            }
+            return@LaunchedEffect
+        }
         when (current) {
             is GameInstallState.Succeeded -> {
                 installCounter++
-                statusMessage = "${current.gameName} installed and added to My Library."
-                onGameInstalled(current.installedPath)
+                statusMessage = current.completionMessage
+                    ?: "${current.gameName} installed and added to My Library."
+                if (current.installedPath.isNotBlank()) {
+                    onGameInstalled(current.installedPath)
+                }
                 AudiogameInstallController.acknowledgeSuccess(current.key)
+                onRefreshUpdateStatusSilently()
             }
             is GameInstallState.Failed -> {
                 statusMessage = "Failed to install ${current.gameName}: ${current.message}"
@@ -126,6 +162,21 @@ fun JvpaGamesTab(
         if (uri != null && recipe != null) {
             scope.launch {
                 val message = JvpaRomImporter.importRom(context, recipe, uri)
+                statusMessage = message
+                VoxDeckSpeechRouter.announce(message)
+                romCounter++
+            }
+        }
+    }
+
+    val biosPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        val recipe = pendingBiosRecipe
+        pendingBiosRecipe = null
+        if (uri != null && recipe != null) {
+            scope.launch {
+                val message = JvpaBios.importBiosForGame(context, recipe, uri)
                 statusMessage = message
                 VoxDeckSpeechRouter.announce(message)
                 romCounter++
@@ -153,15 +204,20 @@ fun JvpaGamesTab(
         }
     }
 
-    val filtered = remember(catalog, search, filter, installCounter) {
-        catalog.filter { game ->
+    val filtered = remember(catalog, localizations, selectedLanguage, search, filter, installCounter) {
+        JvpaLanguage.filterRecipes(catalog, selectedLanguage).filter { game ->
             val matchesFilter = when (filter) {
                 JvpaFilter.ALL -> true
                 JvpaFilter.INSTALLED -> JvpaInstaller.isInstalled(context, game)
             }
+            val loc = localizations[game.id]
+            val localizedName = loc?.resolveName(selectedLanguage, game.name) ?: game.name
+            val localizedDesc = loc?.resolveDescription(selectedLanguage, game.notes) ?: game.notes
             val matchesSearch = search.isBlank() ||
                 game.name.contains(search, ignoreCase = true) ||
-                game.notes.contains(search, ignoreCase = true)
+                localizedName.contains(search, ignoreCase = true) ||
+                game.notes.contains(search, ignoreCase = true) ||
+                localizedDesc.contains(search, ignoreCase = true)
             matchesFilter && matchesSearch
         }
     }
@@ -228,12 +284,65 @@ fun JvpaGamesTab(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        OutlinedButton(
-            onClick = { folderPicker.launch(null) },
+        val hasAnyUpdates = updateSummary != null &&
+            (updateSummary.gamesWithAnyUpdateCount > 0 || updateSummary.retroArchUpdateCount > 0)
+        if (hasAnyUpdates) {
+            val totalUpdateTargets = maxOf(
+                updateSummary!!.gamesWithAnyUpdateCount,
+                updateSummary.retroArchUpdateCount,
+            )
+            Button(
+                onClick = onUpdateAll,
+                enabled = !anyInstallRunning && uninstallingRecipeId == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Update All ($totalUpdateTargets " +
+                        "game${if (totalUpdateTargets == 1) "" else "s"})",
+                )
+            }
+            if (updateSummary.retroArchUpdateCount > 0 && retroArchNotes.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Latest RetroArch changes: $retroArchNotes",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Import ROMs from a Folder")
+            OutlinedButton(
+                onClick = { folderPicker.launch(null) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Import ROMs")
+            }
+            OutlinedButton(
+                onClick = onOpenSoundSettings,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Sound Settings")
+            }
+            OutlinedButton(
+                onClick = onCheckForUpdates,
+                enabled = !isCheckingUpdates && !anyInstallRunning,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (isCheckingUpdates) "Checking..." else "Updates")
+            }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        JvpaLanguageSelectorButton(
+            recipes = catalog,
+            selectedLanguage = selectedLanguage,
+            onSelectLanguage = onSelectLanguage,
+        )
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -241,20 +350,55 @@ fun JvpaGamesTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (filtered.isEmpty()) {
+                item(key = "_empty") {
+                    val emptyMessage = if (selectedLanguage.isNotBlank()) {
+                        "No JVPA games match ${JvpaLanguage.displayName(selectedLanguage)} with the current filter."
+                    } else {
+                        "No JVPA games match the current filter."
+                    }
+                    Text(
+                        text = emptyMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             items(filtered, key = { it.id }) { recipe ->
                 val installed = remember(recipe.id, installCounter) {
                     JvpaInstaller.isInstalled(context, recipe)
                 }
+                val installDir = remember(recipe.id) {
+                    JvpaInstaller.gameInstallDir(context, recipe)
+                }
+                val gameFolder = remember(recipe.id, recipe.launcherExe) {
+                    JvpaRom.gameFolder(installDir, recipe)
+                }
+                val updateStatus = if (installed) updateSummary?.byGameId?.get(recipe.id) else null
                 val romSpec = if (installed) JvpaRomSpecs.forGame(recipe.id) else null
                 val romFileNames = if (romSpec != null) {
                     remember(recipe.id, installCounter, romCounter) {
-                        JvpaRom.presentRoms(
-                            JvpaRom.gameFolder(JvpaInstaller.gameInstallDir(context, recipe), recipe),
-                            romSpec,
-                        ).map { it.name }
+                        JvpaRom.presentRoms(gameFolder, romSpec).map { it.name }
                     }
                 } else {
                     emptyList()
+                }
+                val biosSpec = if (installed) JvpaBiosSpecs.forGame(recipe.id) else null
+                val biosStatus = if (biosSpec != null) {
+                    remember(recipe.id, installCounter, romCounter) {
+                        JvpaBios.statusSummary(gameFolder, biosSpec)
+                    }
+                } else {
+                    null
+                }
+                val loc = localizations[recipe.id]
+                val displayName = remember(loc, selectedLanguage, recipe.name) {
+                    loc?.resolveName(selectedLanguage, recipe.name) ?: recipe.name
+                }
+                val displayDescription = remember(loc, selectedLanguage, recipe.notes) {
+                    loc?.resolveDescription(selectedLanguage, recipe.notes) ?: recipe.notes
+                }
+                val fullNews = remember(loc, selectedLanguage) {
+                    loc?.resolveFullNews(selectedLanguage).orEmpty()
                 }
                 val cardState = installState.takeIf {
                     it.key?.collectionDirName == JvpaInstaller.COLLECTION_DIR_NAME &&
@@ -262,12 +406,22 @@ fun JvpaGamesTab(
                 }
                 JvpaGameCard(
                     recipe = recipe,
+                    displayName = displayName,
+                    displayDescription = displayDescription,
                     installed = installed,
+                    updateStatus = updateStatus,
                     isBusy = cardState is GameInstallState.Running,
                     anyBusy = anyInstallRunning || uninstallingRecipeId != null,
                     progressStatus = (cardState as? GameInstallState.Running)?.status,
                     failureMessage = (cardState as? GameInstallState.Failed)?.message,
                     romFileNames = romFileNames,
+                    biosStatus = biosStatus,
+                    hasWhatsNew = fullNews.isNotBlank(),
+                    onPlay = if (installed) {
+                        { onPlayInstalledGame(installDir.absolutePath) }
+                    } else {
+                        null
+                    },
                     onImportRom = if (romSpec != null) {
                         {
                             pendingRomRecipe = recipe
@@ -276,12 +430,27 @@ fun JvpaGamesTab(
                     } else {
                         null
                     },
+                    onImportBios = if (biosSpec != null) {
+                        {
+                            pendingBiosRecipe = recipe
+                            biosPicker.launch(arrayOf("*/*"))
+                        }
+                    } else {
+                        null
+                    },
+                    onWhatsNew = if (fullNews.isNotBlank()) {
+                        { onOpenWhatsNew(displayName, fullNews) }
+                    } else {
+                        null
+                    },
                     onInstall = {
+                        val isUpdate = installed && updateStatus?.hasAnyUpdate == true
                         AudiogameInstallController.startInstall(
                             context = context,
                             recipe = recipe,
                             collectionDirName = JvpaInstaller.COLLECTION_DIR_NAME,
                             cacheDirName = JvpaInstaller.CACHE_DIR_NAME,
+                            forceReinstall = installed && !isUpdate,
                         )
                     },
                     onOpenHelp = { helpRecipe = recipe },
@@ -344,13 +513,21 @@ fun JvpaGamesTab(
 @Composable
 private fun JvpaGameCard(
     recipe: AudiogameRecipe,
+    displayName: String,
+    displayDescription: String,
     installed: Boolean,
+    updateStatus: JvpaGameUpdateStatus?,
     isBusy: Boolean,
     anyBusy: Boolean,
     progressStatus: String?,
     failureMessage: String?,
     romFileNames: List<String>,
+    biosStatus: String?,
+    hasWhatsNew: Boolean,
+    onPlay: (() -> Unit)?,
     onImportRom: (() -> Unit)?,
+    onImportBios: (() -> Unit)?,
+    onWhatsNew: (() -> Unit)?,
     onInstall: () -> Unit,
     onOpenHelp: () -> Unit,
     onRequestUninstall: () -> Unit,
@@ -367,22 +544,41 @@ private fun JvpaGameCard(
         }
         if (isEmpty()) append("Windows audio game")
     }
+    val hasUpdate = installed && updateStatus?.hasAnyUpdate == true
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
-                text = recipe.name,
+                text = displayName,
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = "$typeLabel, $speechHint${if (installed) ", Installed" else ""}",
+                text = buildString {
+                    append("$typeLabel, $speechHint")
+                    if (installed) {
+                        append(", Installed")
+                        if (updateStatus != null) {
+                            append(", ${updateStatus.summaryLabel()}")
+                        }
+                    }
+                },
                 style = MaterialTheme.typography.bodyMedium,
             )
-            if (recipe.notes.isNotBlank()) {
+            val languagesSummary = remember(recipe.languages) {
+                JvpaLanguage.formatGameLanguages(recipe.languages)
+            }
+            if (languagesSummary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Languages: $languagesSummary",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (displayDescription.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = recipe.notes,
+                    text = displayDescription,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -402,6 +598,23 @@ private fun JvpaGameCard(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (onPlay != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onPlay,
+                    enabled = !anyBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = "Play $displayName"
+                        },
+                ) {
+                    Text(
+                        text = "Play",
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -414,16 +627,18 @@ private fun JvpaGameCard(
                         .weight(1f)
                         .semantics {
                             contentDescription = when {
-                                isBusy -> "Working on ${recipe.name}"
-                                installed -> "Reinstall ${recipe.name}"
-                                recipe.hasDownload -> "Install ${recipe.name}"
-                                else -> "${recipe.name}, manual setup required"
+                                isBusy -> "Working on $displayName"
+                                hasUpdate -> "Update $displayName"
+                                installed -> "Reinstall $displayName"
+                                recipe.hasDownload -> "Install $displayName"
+                                else -> "$displayName, manual setup required"
                             }
                         },
                 ) {
                     Text(
                         text = when {
                             isBusy -> "Working..."
+                            hasUpdate -> "Update"
                             installed -> "Reinstall"
                             recipe.hasDownload -> "Install"
                             else -> "Manual Setup Required"
@@ -438,7 +653,7 @@ private fun JvpaGameCard(
                         modifier = Modifier
                             .weight(1f)
                             .semantics {
-                                contentDescription = "Uninstall ${recipe.name}"
+                                contentDescription = "Uninstall $displayName"
                             },
                     ) {
                         Text(
@@ -465,7 +680,7 @@ private fun JvpaGameCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics {
-                            contentDescription = "Import ROM for ${recipe.name}"
+                            contentDescription = "Import ROM for $displayName"
                         },
                 ) {
                     Text(
@@ -474,19 +689,61 @@ private fun JvpaGameCard(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onOpenHelp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentDescription = "Controls and gestures help for ${recipe.name}"
-                    },
-            ) {
+            if (onImportBios != null && biosStatus != null) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Controls & Help",
-                    modifier = Modifier.clearAndSetSemantics {},
+                    text = biosStatus,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onImportBios,
+                    enabled = !anyBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = "Import BIOS for $displayName"
+                        },
+                ) {
+                    Text(
+                        text = "Import BIOS",
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (hasWhatsNew && onWhatsNew != null) {
+                    OutlinedButton(
+                        onClick = onWhatsNew,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics {
+                                contentDescription = "What's new for $displayName"
+                            },
+                    ) {
+                        Text(
+                            text = "What's New",
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenHelp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Controls and gestures help for $displayName"
+                        },
+                ) {
+                    Text(
+                        text = "Controls & Help",
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
         }
     }

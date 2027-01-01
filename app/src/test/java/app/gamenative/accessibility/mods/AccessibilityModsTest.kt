@@ -3,9 +3,12 @@ package app.gamenative.accessibility.mods
 import app.gamenative.data.GameSource
 import app.gamenative.data.LibraryItem
 import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,7 +34,10 @@ class AccessibilityModsTest {
         assertNotNull(recipes.firstOrNull { it.id == "persona-4-golden-access" && it.loader == ModLoaderType.RELOADED_II })
         assertNotNull(recipes.firstOrNull { it.id == "slay-the-spire-say-the-spire" && it.loader == ModLoaderType.MODTHESPIRE })
         assertNotNull(recipes.firstOrNull { it.id == "stardew-valley-access" && it.loader == ModLoaderType.SMAPI })
-        assertNotNull(recipes.firstOrNull { it.id == "balatro-blindfold" && it.loader == ModLoaderType.LOVELY })
+        val lovelyRecipe = recipes.firstOrNull { it.id == "balatro-blindfold" && it.loader == ModLoaderType.LOVELY }
+        assertNotNull(lovelyRecipe)
+        assertEquals("AppData/Roaming/Balatro/Mods", lovelyRecipe!!.userModsDir)
+        assertEquals("Blindfold", lovelyRecipe.modFolder)
     }
 
     @Test
@@ -102,6 +108,283 @@ class AccessibilityModsTest {
             "sapi=n,b;version=n,b",
             AccessibilityModInstaller.mergeDllOverrides("sapi=n,b;version=n,b", "version=n,b"),
         )
+    }
+
+    private fun sampleLovelyRecipe() = AccessibilityModRecipe(
+        id = "balatro-blindfold",
+        gameName = "Balatro",
+        steamAppId = 2379780,
+        modName = "Blindfold",
+        loader = ModLoaderType.LOVELY,
+        loaderRepo = "ethangreen-dev/lovely-injector",
+        loaderAssetPattern = "lovely-*-windows-msvc.zip",
+        extraRepos = emptyList(),
+        modRepo = "bradjrenshaw/blindfold",
+        modAssetPattern = "*.zip",
+        wineDllOverrides = "version=n,b",
+        notes = "",
+        userModsDir = "AppData/Roaming/Balatro/Mods",
+        modFolder = "Blindfold",
+    )
+
+    @Test
+    fun `lovely mods install into the wine user AppData mods root and other loaders stay in the game folder`() {
+        val containerRoot = Files.createTempDirectory("voxdeck-lovely-container").toFile()
+        val otherContainerRoot = Files.createTempDirectory("voxdeck-lovely-other").toFile()
+        try {
+            val prefix = File(containerRoot, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            File(prefix, "drive_c/users/xuser").mkdirs()
+            val recipe = sampleLovelyRecipe()
+
+            assertEquals(
+                File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods").canonicalFile,
+                AccessibilityModInstaller.modDestinationDir(recipe, gameDir, prefix).canonicalFile,
+            )
+            assertEquals(
+                File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold").canonicalFile,
+                AccessibilityModInstaller.lovelyModFolder(recipe, prefix).canonicalFile,
+            )
+            assertEquals(prefix.canonicalFile, AccessibilityModInstaller.findWinePrefix(gameDir)?.canonicalFile)
+
+            val otherPrefix = File(otherContainerRoot, "xuser-STEAM_1/.wine")
+            File(otherPrefix, "drive_c/users/steamuser").mkdirs()
+            assertEquals(
+                File(otherPrefix, "drive_c/users/steamuser/AppData/Roaming/Balatro/Mods").canonicalFile,
+                AccessibilityModInstaller.modDestinationDir(recipe, gameDir, otherPrefix).canonicalFile,
+            )
+
+            val melonLoaderRecipe = recipe.copy(loader = ModLoaderType.MELONLOADER)
+            assertEquals(
+                File(gameDir, "Mods").canonicalFile,
+                AccessibilityModInstaller.modDestinationDir(melonLoaderRecipe, gameDir, prefix).canonicalFile,
+            )
+        } finally {
+            containerRoot.deleteRecursively()
+            otherContainerRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `uninstall removes Mods Blindfold and keeps sibling mods`() = runBlocking {
+        val root = Files.createTempDirectory("voxdeck-uninstall").toFile()
+        try {
+            val prefix = File(root, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            val recipe = sampleLovelyRecipe()
+            val modsRoot = File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods")
+            val appDataModDir = File(modsRoot, "Blindfold")
+            File(appDataModDir, "lovely.toml").apply { parentFile.mkdirs(); writeText("manifest") }
+            File(appDataModDir, "lib/extra.dll").apply { parentFile.mkdirs(); writeText("extra") }
+            val sibling = File(modsRoot, "OtherMod/keep.lua").apply { parentFile.mkdirs(); writeText("keep") }
+            File(gameDir, "winmm.dll").writeText("loader")
+            val legacyDir = File(gameDir, "Mods/balatro-blindfold")
+            File(legacyDir, "Blindfold/lovely.toml").apply { parentFile.mkdirs(); writeText("old") }
+
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = recipe.id,
+                    modName = recipe.modName,
+                    versionTag = "v1",
+                    installedAtMs = 1L,
+                    relativePaths = listOf("winmm.dll", "Mods/balatro-blindfold/Blindfold/lovely.toml"),
+                    prefixPaths = listOf(
+                        "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lovely.toml",
+                        "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lib/extra.dll",
+                    ),
+                ),
+            )
+
+            val result = AccessibilityModInstaller.uninstallRecipe(gameDir, recipe.id, recipe = recipe)
+            assertTrue("uninstall failed: ${result.exceptionOrNull()}", result.isSuccess)
+            assertFalse(appDataModDir.exists())
+            assertTrue(modsRoot.isDirectory)
+            assertTrue(sibling.isFile)
+            assertFalse(File(gameDir, "winmm.dll").exists())
+            assertFalse(legacyDir.exists())
+            assertNull(AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `uninstall succeeds when old paths are already gone and still removes Mods Blindfold`() = runBlocking {
+        val root = Files.createTempDirectory("voxdeck-uninstall-old").toFile()
+        try {
+            val prefix = File(root, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            val recipe = sampleLovelyRecipe()
+            val modsRoot = File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods")
+            val appDataModDir = File(modsRoot, "Blindfold")
+            File(appDataModDir, "lovely.toml").apply { parentFile.mkdirs(); writeText("copied") }
+            File(modsRoot, "OtherMod/keep.lua").apply { parentFile.mkdirs(); writeText("keep") }
+
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = recipe.id,
+                    modName = recipe.modName,
+                    versionTag = "v1",
+                    installedAtMs = 1L,
+                    relativePaths = listOf("winmm.dll", "Mods/balatro-blindfold/Blindfold/lovely.toml"),
+                ),
+            )
+
+            val result = AccessibilityModInstaller.uninstallRecipe(gameDir, recipe.id, recipe = recipe)
+            assertTrue("uninstall failed: ${result.exceptionOrNull()}", result.isSuccess)
+            assertFalse(appDataModDir.exists())
+            assertTrue(modsRoot.isDirectory)
+            assertTrue(File(modsRoot, "OtherMod/keep.lua").isFile)
+            assertNull(AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `legacy lovely install migrates from game folder to Mods Blindfold`() = runBlocking {
+        val root = Files.createTempDirectory("voxdeck-migrate").toFile()
+        try {
+            val prefix = File(root, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            File(prefix, "drive_c/users/xuser").mkdirs()
+            val recipe = sampleLovelyRecipe()
+            File(gameDir, "winmm.dll").writeText("loader")
+            val legacyDir = File(gameDir, "Mods/balatro-blindfold")
+            val legacyPayload = File(legacyDir, "Blindfold")
+            File(legacyPayload, "lovely.toml").apply { parentFile.mkdirs(); writeText("manifest") }
+            File(legacyPayload, "lib/lib.dll").apply { parentFile.mkdirs(); writeText("lib") }
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = recipe.id,
+                    modName = recipe.modName,
+                    versionTag = "v1",
+                    installedAtMs = 1L,
+                    relativePaths = listOf(
+                        "winmm.dll",
+                        "Mods/balatro-blindfold/Blindfold/lovely.toml",
+                        "Mods/balatro-blindfold/Blindfold/lib/lib.dll",
+                    ),
+                ),
+            )
+
+            val migrated = AccessibilityModInstaller.migrateLegacyLovelyInstall(null, recipe, null, gameDir)
+            assertTrue(migrated)
+            assertFalse(legacyDir.exists())
+            val modsRoot = File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods")
+            val appDataModDir = File(modsRoot, "Blindfold")
+            assertTrue(File(appDataModDir, "lovely.toml").isFile)
+            assertTrue(File(appDataModDir, "lib/lib.dll").isFile)
+            assertFalse(File(modsRoot, "balatro-blindfold").exists())
+            val record = AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id)!!
+            assertEquals(listOf("winmm.dll"), record.relativePaths)
+            assertEquals(
+                listOf(
+                    "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lib/lib.dll",
+                    "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lovely.toml",
+                ),
+                record.prefixPaths.sorted(),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `appdata nested lovely install migrates to Mods Blindfold and removes the stale copy`() = runBlocking {
+        val root = Files.createTempDirectory("voxdeck-migrate-appdata").toFile()
+        try {
+            val prefix = File(root, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            File(prefix, "drive_c/users/xuser").mkdirs()
+            val recipe = sampleLovelyRecipe()
+            val modsRoot = File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods")
+            val legacyDir = File(modsRoot, "balatro-blindfold")
+            val legacyPayload = File(legacyDir, "Blindfold")
+            File(legacyPayload, "lovely.toml").apply { parentFile.mkdirs(); writeText("manifest") }
+            File(legacyPayload, "lib/prism.dll").apply { parentFile.mkdirs(); writeText("prism") }
+            File(modsRoot, "OtherMod/keep.lua").apply { parentFile.mkdirs(); writeText("keep") }
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = recipe.id,
+                    modName = recipe.modName,
+                    versionTag = "v1",
+                    installedAtMs = 1L,
+                    relativePaths = listOf("winmm.dll"),
+                    prefixPaths = listOf(
+                        "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/balatro-blindfold/Blindfold/lovely.toml",
+                        "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/balatro-blindfold/Blindfold/lib/prism.dll",
+                    ),
+                ),
+            )
+
+            val migrated = AccessibilityModInstaller.migrateLegacyLovelyInstall(null, recipe, null, gameDir)
+            assertTrue(migrated)
+            assertFalse(legacyDir.exists())
+            val appDataModDir = File(modsRoot, "Blindfold")
+            assertTrue(File(appDataModDir, "lovely.toml").isFile)
+            assertTrue(File(appDataModDir, "lib/prism.dll").isFile)
+            assertTrue(File(modsRoot, "OtherMod/keep.lua").isFile)
+            val record = AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id)!!
+            assertEquals(listOf("winmm.dll"), record.relativePaths)
+            assertEquals(
+                listOf(
+                    "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lib/prism.dll",
+                    "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lovely.toml",
+                ),
+                record.prefixPaths.sorted(),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migration keeps an existing Mods Blindfold and removes both stale layouts`() = runBlocking {
+        val root = Files.createTempDirectory("voxdeck-migrate-both").toFile()
+        try {
+            val prefix = File(root, "xuser-STEAM_2379780/.wine")
+            val gameDir = File(prefix, "drive_c/Program Files (x86)/Steam/steamapps/common/Balatro").apply { mkdirs() }
+            val recipe = sampleLovelyRecipe()
+            val modsRoot = File(prefix, "drive_c/users/xuser/AppData/Roaming/Balatro/Mods")
+            val destination = File(modsRoot, "Blindfold")
+            File(destination, "lovely.toml").apply { parentFile.mkdirs(); writeText("current") }
+            val gameLegacy = File(gameDir, "Mods/balatro-blindfold")
+            File(gameLegacy, "Blindfold/lovely.toml").apply { parentFile.mkdirs(); writeText("game") }
+            val appDataLegacy = File(modsRoot, "balatro-blindfold")
+            File(appDataLegacy, "Blindfold/lovely.toml").apply { parentFile.mkdirs(); writeText("appdata") }
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = recipe.id,
+                    modName = recipe.modName,
+                    versionTag = "v1",
+                    installedAtMs = 1L,
+                    relativePaths = listOf("Mods/balatro-blindfold/Blindfold/lovely.toml"),
+                    prefixPaths = listOf(
+                        "drive_c/users/xuser/AppData/Roaming/Balatro/Mods/balatro-blindfold/Blindfold/lovely.toml",
+                    ),
+                ),
+            )
+
+            val migrated = AccessibilityModInstaller.migrateLegacyLovelyInstall(null, recipe, null, gameDir)
+            assertTrue(migrated)
+            assertFalse(gameLegacy.exists())
+            assertFalse(appDataLegacy.exists())
+            assertEquals("current", File(destination, "lovely.toml").readText())
+            val record = AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id)!!
+            assertTrue(record.relativePaths.isEmpty())
+            assertEquals(
+                listOf("drive_c/users/xuser/AppData/Roaming/Balatro/Mods/Blindfold/lovely.toml"),
+                record.prefixPaths,
+            )
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

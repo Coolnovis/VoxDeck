@@ -3,10 +3,21 @@
 #
 # DroidDeck builds the ICD with glibc (tools/venus/ci-build.sh runs Debian in Docker). VoxDeck's
 # modern container is bionic, so the same Mesa source and DroidDeck's mesa-venus-vtest.patch
-# (pinned in pins.env) are built here with the NDK, against VoxDeck's bionic X11 libraries and the
-# build-time X11 headers from zchwen-stack/Virtio-Venus-for-Android. The Android version script
+# plus VoxDeck's mesa-bionic-pthread.patch (keeps Mesa's pthread C11 emulation so the ICD still
+# loads on Android 10 / API 29, where bionic has no native C11 threads) are built here with the NDK,
+# against VoxDeck's bionic X11 libraries and the build-time X11 headers from
+# zchwen-stack/Virtio-Venus-for-Android. The Android version script
 # normally exports only HMI; it is extended with the vk_icd* entry points so the Khronos loader in
 # imagefs loads the library as an ICD.
+#
+# The build targets Android API 35 (aarch64-linux-android35-clang, -Dplatform-sdk-version=35).
+# Mesa's src/virtio/vulkan/vn_instance.h caps VN_MAX_API_VERSION under ANDROID_STRICT to Vulkan
+# 1.1 below API 33, 1.3 from API 33 and 1.4 from API 36. API 35 makes the ICD report Vulkan
+# 1.3.354 (VN_MAX_API_VERSION, min with the host/protocol 1.4.x and the 1.4.354 headers), and
+# Mesa's Android strict extension whitelist exposes VK_KHR_maintenance5, VK_KHR_maintenance6 and
+# VK_KHR_load_store_op_none from API 35; DXVK 2.x and 3.x require them (VK_KHR_pipeline_library
+# is allowed from API 31). The old API 29 build reported Vulkan 1.1.354, so DXVK 2.0+ skipped
+# the Venus device with "Device does not support Vulkan 1.3".
 #
 # The XCB libraries are linked against empty stub libraries that carry the imagefs SONAMEs
 # (libxcb.so.1, ...); the symbols stay undefined and resolve from imagefs/usr/lib at runtime, so
@@ -23,7 +34,7 @@ OUT=${1:?usage: build-icd.sh <out-dir>}
 WORK=${WORK:-$HERE/../../build/venus-icd-work}
 NDK=${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the NDK (VoxDeck pins 27.3.13750724)}
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
-[ -x "$TC/aarch64-linux-android29-clang" ] || { echo "NDK clang not found under $TC" >&2; exit 1; }
+[ -x "$TC/aarch64-linux-android35-clang" ] || { echo "NDK clang not found under $TC" >&2; exit 1; }
 X11=$WORK/x11-headers
 mkdir -p "$WORK" "$OUT"
 
@@ -43,14 +54,24 @@ if [ ! -s "$WORK/x11-headers/xcb/xcb.h" ]; then
     rm -rf "$WORK/venus-helpers" "$WORK/venus-helpers.tar.gz"
 fi
 
+MESA_PATCHES=("$DROIDDECK_SRC/tools/venus/mesa-venus-vtest.patch" "$HERE/mesa-bionic-pthread.patch")
+PATCH_STAMP=$(cat "${MESA_PATCHES[@]}" | sha256sum | cut -d' ' -f1)
+if [ -d "$WORK/mesa-$MESA_VERSION" ] && [ "$(cat "$WORK/mesa-$MESA_VERSION/.voxdeck-patched" 2>/dev/null)" != "$PATCH_STAMP" ]; then
+    rm -rf "$WORK/mesa-$MESA_VERSION"
+fi
 if [ ! -d "$WORK/mesa-$MESA_VERSION" ]; then
-    curl -sSfL -o "$WORK/mesa.tar.xz" "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"
+    curl -sSfL -o "$WORK/mesa.tar.xz" "${MESA_TARBALL_URL:-https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz}"
+    if [ -n "${MESA_TARBALL_SHA256:-}" ]; then
+        echo "$MESA_TARBALL_SHA256  $WORK/mesa.tar.xz" | sha256sum -c -
+    fi
     tar -xf "$WORK/mesa.tar.xz" -C "$WORK"
     rm -f "$WORK/mesa.tar.xz"
 fi
 SRC=$WORK/mesa-$MESA_VERSION
 if [ ! -f "$SRC/.voxdeck-patched" ]; then
-    patch -s -d "$SRC" -p1 < "$DROIDDECK_SRC/tools/venus/mesa-venus-vtest.patch"
+    for p in "${MESA_PATCHES[@]}"; do
+        patch -s -d "$SRC" -p1 < "$p"
+    done
     python3 - "$SRC/src/vulkan/vulkan-android.sym" <<'PY'
 import sys
 
@@ -69,7 +90,7 @@ if "vk_icdGetInstanceProcAddr" not in text:
     )
     open(path, "w").write(text)
 PY
-    touch "$SRC/.voxdeck-patched"
+    echo "$PATCH_STAMP" > "$SRC/.voxdeck-patched"
 fi
 
 # Empty shared libraries with the runtime SONAMEs from VoxDeck's imagefs/usr/lib.
@@ -78,7 +99,7 @@ mkdir -p "$STUBS"
 echo "int voxdeck_xcb_stub;" > "$STUBS/stub.c"
 make_stub() {
     local soname=$1 linkname=$2
-    "$TC/aarch64-linux-android29-clang" -shared -fPIC -Wl,-soname,"$soname" -o "$STUBS/$soname" "$STUBS/stub.c"
+    "$TC/aarch64-linux-android35-clang" -shared -fPIC -Wl,-soname,"$soname" -o "$STUBS/$soname" "$STUBS/stub.c"
     ln -sf "$soname" "$STUBS/$linkname"
 }
 make_stub libxcb.so.1 libxcb.so
@@ -119,8 +140,8 @@ mk xshmfence 1.3.2 "-lxshmfence"
 cat > "$WORK/cross.ini" <<EOF
 [binaries]
 ar = '$TC/llvm-ar'
-c = '$TC/aarch64-linux-android29-clang'
-cpp = ['$TC/aarch64-linux-android29-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
+c = '$TC/aarch64-linux-android35-clang'
+cpp = ['$TC/aarch64-linux-android35-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
 strip = '$TC/llvm-strip'
 pkg-config = '/usr/bin/pkg-config'
 [built-in options]
@@ -141,7 +162,7 @@ rm -rf "$WORK/out"
 meson setup "$WORK/out" "$SRC" --cross-file "$WORK/cross.ini" --buildtype release -Db_ndebug=true --strip \
     -Db_lundef=false \
     --force-fallback-for=libdrm \
-    -Dplatforms=android,x11 -Dplatform-sdk-version=29 -Dandroid-stub=true \
+    -Dplatforms=android,x11 -Dplatform-sdk-version=35 -Dandroid-stub=true \
     -Dandroid-libbacktrace=disabled -Dandroid-libperfetto=disabled \
     -Dvulkan-drivers=virtio -Dgallium-drivers= -Dllvm=disabled \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
@@ -150,4 +171,4 @@ meson setup "$WORK/out" "$SRC" --cross-file "$WORK/cross.ini" --buildtype releas
     -Dallow-fallback-for=libdrm -Dlibdrm:default_library=static -Dxlib-lease=disabled
 ninja -C "$WORK/out" src/virtio/vulkan/libvulkan_virtio.so
 "$TC/llvm-strip" --strip-unneeded -o "$OUT/libvulkan_virtio.so" "$WORK/out/src/virtio/vulkan/libvulkan_virtio.so"
-echo "built $OUT/libvulkan_virtio.so (Mesa $MESA_VERSION + DroidDeck $DROIDDECK_COMMIT)"
+echo "built $OUT/libvulkan_virtio.so (Mesa $MESA_VERSION + DroidDeck $DROIDDECK_COMMIT + mesa-bionic-pthread.patch)"

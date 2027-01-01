@@ -11,6 +11,7 @@ import app.gamenative.service.epic.EpicService
 import app.gamenative.service.gog.GOGService
 import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.CustomGameScanner
+import com.winlator.xenvironment.ImageFs
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -38,6 +39,8 @@ data class InstalledModRecord(
     val relativePaths: List<String>,
     /** Files that existed before a patch overwrote them; their originals sit in the backup folder. */
     val backupPaths: List<String> = emptyList(),
+    /** Files under the container's Wine prefix, tracked relative to the prefix root. */
+    val prefixPaths: List<String> = emptyList(),
 )
 
 /**
@@ -129,6 +132,16 @@ object AccessibilityModInstaller {
 
         val cacheDir = File(context.cacheDir, "voxdeck-mods/${recipe.id}").apply { mkdirs() }
         val trackedPaths = LinkedHashSet<String>()
+        val prefixTrackedPaths = LinkedHashSet<String>()
+        val winePrefix = if (recipe.loader == ModLoaderType.LOVELY) {
+            resolveWinePrefix(context, libraryItem, gameDir) ?: return@withContext Result.failure(
+                IllegalStateException(
+                    "Could not find the Wine prefix for ${recipe.gameName}. Launch the game once, then try again.",
+                ),
+            )
+        } else {
+            null
+        }
 
         try {
             // Community patch recipes (Hearthstone Access) copy their patch folder over the game;
@@ -190,8 +203,9 @@ object AccessibilityModInstaller {
                 val extraFile = File(cacheDir, extraAsset.assetName)
                 onProgress("Downloading prerequisite ${extraAsset.assetName}")
                 downloadFile(extraAsset.downloadUrl, extraFile)
-                val destDir = modDestinationDir(recipe, gameDir)
-                trackedPaths += stageDownloadedPayload(extraFile, destDir, gameDir)
+                val dest = modDestination(recipe, gameDir, winePrefix)
+                val staged = stageDownloadedPayload(extraFile, dest.dir, dest.trackRoot)
+                if (dest.inWinePrefix) prefixTrackedPaths += staged else trackedPaths += staged
             }
 
             // 3. Download & extract the accessibility mod itself
@@ -201,9 +215,10 @@ object AccessibilityModInstaller {
             onProgress("Downloading ${recipe.modName} ${modAsset.tagName}")
             downloadFile(modAsset.downloadUrl, modArchive)
 
-            val modDestDir = modDestinationDir(recipe, gameDir)
+            val modDest = modDestination(recipe, gameDir, winePrefix)
             onProgress("Extracting ${recipe.modName}")
-            trackedPaths += stageDownloadedPayload(modArchive, modDestDir, gameDir)
+            val stagedMod = stageDownloadedPayload(modArchive, modDest.dir, modDest.trackRoot)
+            if (modDest.inWinePrefix) prefixTrackedPaths += stagedMod else trackedPaths += stagedMod
 
             // 4. Patch any bundled nvdaControllerClient32/64.dll or Tolk.dll with VoxDeck's bridge DLLs
             onProgress("Patching speech bridge DLLs")
@@ -214,12 +229,18 @@ object AccessibilityModInstaller {
                 applyContainerDllOverrides(context, libraryItem.appId, recipe.wineDllOverrides)
             }
 
+            if (recipe.loader == ModLoaderType.LOVELY) {
+                removeLegacyGameFolderMod(recipe, gameDir)
+                winePrefix?.let { removeLegacyAppDataModFolder(recipe, it) }
+            }
+
             val record = InstalledModRecord(
                 recipeId = recipe.id,
                 modName = recipe.modName,
                 versionTag = modAsset.tagName,
                 installedAtMs = System.currentTimeMillis(),
                 relativePaths = trackedPaths.toList(),
+                prefixPaths = prefixTrackedPaths.toList(),
             )
             saveManifestEntry(gameDir, record)
             onProgress("Installed ${recipe.modName} ${modAsset.tagName} for ${recipe.gameName}")
@@ -237,6 +258,9 @@ object AccessibilityModInstaller {
     suspend fun uninstallRecipe(
         gameDir: File,
         recipeId: String,
+        recipe: AccessibilityModRecipe? = null,
+        context: Context? = null,
+        libraryItem: LibraryItem? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val manifest = readManifest(gameDir).toMutableMap()
@@ -255,6 +279,41 @@ object AccessibilityModInstaller {
                     if (target.delete()) removedCount++
                 }
             }
+            val lovelyRecipe = recipe ?: context?.let { ctx ->
+                runCatching { AccessibilityModRecipes.load(ctx).firstOrNull { it.id == recipeId } }.getOrNull()
+            }
+            val winePrefix = resolveWinePrefix(context, libraryItem, gameDir)
+            if (winePrefix != null) {
+                val canonicalPrefix = winePrefix.canonicalFile.path + File.separator
+                val lovelyModsRoot = if (lovelyRecipe?.loader == ModLoaderType.LOVELY) {
+                    runCatching { lovelyModsDir(lovelyRecipe, winePrefix).canonicalFile }.getOrNull()
+                } else {
+                    null
+                }
+                for (rel in record.prefixPaths) {
+                    val target = File(winePrefix, rel)
+                    if (target.canonicalFile.path.startsWith(canonicalPrefix) && target.isFile) {
+                        if (target.delete()) removedCount++
+                        val parent = target.parentFile
+                        if (lovelyModsRoot != null && parent != null) {
+                            pruneEmptyDirectories(parent, lovelyModsRoot)
+                        }
+                    }
+                }
+                if (lovelyRecipe?.loader == ModLoaderType.LOVELY) {
+                    val modDir = runCatching { lovelyModFolder(lovelyRecipe, winePrefix).canonicalFile }.getOrNull()
+                    if (modDir != null && modDir.path.startsWith(canonicalPrefix)) {
+                        removedCount += deleteTree(modDir)
+                    }
+                }
+            }
+            if (lovelyRecipe?.loader == ModLoaderType.LOVELY) {
+                val legacyDir = File(gameDir, "Mods/$recipeId")
+                val legacy = runCatching { legacyDir.canonicalFile }.getOrNull()
+                if (legacy != null && legacy.path.startsWith(canonicalRoot)) {
+                    pruneEmptyTree(legacy, gameDir.canonicalFile)
+                }
+            }
             if (recipeId == HearthstoneAccess.RECIPE_ID) {
                 File(gameDir, HearthstoneAccess.RECORD_FILE).delete()
                 runCatching { File(gameDir, HearthstoneAccess.DISABLED_MARKER).createNewFile() }
@@ -267,29 +326,275 @@ object AccessibilityModInstaller {
         }
     }
 
-    private fun modDestinationDir(recipe: AccessibilityModRecipe, gameDir: File): File {
+    /**
+     * Moves a Lovely mod's top-level folder (Mods/<modFolder>) out of both older layouts:
+     * the game folder's `Mods/<recipe.id>` and the AppData `Mods/<recipe.id>` folder.
+     * The inner mod folder is copied to `Mods/<modFolder>`, stale copies are removed, and the
+     * manifest is updated to track the new AppData files.
+     */
+    suspend fun migrateLegacyLovelyInstall(
+        context: Context?,
+        recipe: AccessibilityModRecipe,
+        libraryItem: LibraryItem?,
+        gameDir: File,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (recipe.loader != ModLoaderType.LOVELY) return@withContext false
+        val record = getInstalledRecord(gameDir, recipe.id) ?: return@withContext false
+        val winePrefix = resolveWinePrefix(context, libraryItem, gameDir) ?: return@withContext false
+        try {
+            val modsDir = lovelyModsDir(recipe, winePrefix)
+            val destDir = runCatching { lovelyModFolder(recipe, winePrefix).canonicalFile }
+                .getOrElse { lovelyModFolder(recipe, winePrefix) }
+            val legacyDirs = listOf(
+                File(gameDir, "Mods/${recipe.id}"),
+                File(modsDir, recipe.id),
+            ).mapNotNull { dir -> runCatching { dir.canonicalFile }.getOrNull() }
+                .filter { it.isDirectory }
+                .distinctBy { it.path }
+            val modFolder = recipe.modFolder.ifBlank { recipe.id }
+            val sources = legacyDirs.mapNotNull { dir ->
+                val inner = File(dir, modFolder)
+                val source = if (inner.isDirectory) inner else dir
+                if (source.isDirectory && source.walkTopDown().any { it.isFile }) source else null
+            }
+            var changed = false
+            if (!destDir.exists()) {
+                val source = sources.firstOrNull()
+                if (source != null) {
+                    destDir.parentFile?.mkdirs()
+                    if (!source.copyRecursively(destDir, overwrite = true)) return@withContext false
+                    changed = true
+                    Timber.i("[VoxDeckMods] Migrated Lovely mod folder %s to %s", source, destDir)
+                }
+            }
+            val gameRoot = runCatching { gameDir.canonicalFile }.getOrElse { gameDir.absoluteFile }
+            val modsRoot = runCatching { modsDir.canonicalFile }.getOrElse { modsDir.absoluteFile }
+            for (dir in legacyDirs) {
+                if (dir == destDir || !dir.exists()) continue
+                val inGame = dir.path.startsWith(gameRoot.path + File.separator)
+                val inAppData = dir.path.startsWith(modsRoot.path + File.separator)
+                if (!inGame && !inAppData) continue
+                if (dir.deleteRecursively()) {
+                    changed = true
+                    if (inGame) pruneEmptyDirectories(dir.parentFile ?: gameDir, gameRoot)
+                } else {
+                    Timber.w("[VoxDeckMods] Could not remove stale Lovely mod folder %s", dir)
+                }
+            }
+            if (destDir.isDirectory) {
+                val oldRelativePrefix = "Mods/${recipe.id}"
+                val oldPrefixPaths = (legacyDirs + listOf(File(modsDir, recipe.id)))
+                    .mapNotNull { prefixRelativePath(winePrefix, it) }
+                    .distinct()
+                val remainingRelative = record.relativePaths.filterNot {
+                    it == oldRelativePrefix || it.startsWith("$oldRelativePrefix/")
+                }
+                val remainingPrefix = record.prefixPaths.filterNot { path ->
+                    oldPrefixPaths.any { old -> path == old || path.startsWith("$old/") }
+                }
+                val updated = record.copy(
+                    relativePaths = remainingRelative,
+                    prefixPaths = (remainingPrefix + relativeFiles(winePrefix, destDir)).distinct(),
+                )
+                if (updated != record) {
+                    saveManifestEntry(gameDir, updated)
+                    changed = true
+                }
+            }
+            changed
+        } catch (e: Exception) {
+            Timber.w(e, "[VoxDeckMods] Could not migrate Lovely mod folder for %s", recipe.id)
+            false
+        }
+    }
+
+    private data class ModDestination(
+        val dir: File,
+        val trackRoot: File,
+        val inWinePrefix: Boolean,
+    )
+
+    private fun modDestination(
+        recipe: AccessibilityModRecipe,
+        gameDir: File,
+        winePrefix: File?,
+    ): ModDestination = ModDestination(
+        dir = modDestinationDir(recipe, gameDir, winePrefix),
+        trackRoot = if (recipe.loader == ModLoaderType.LOVELY) requireNotNull(winePrefix) else gameDir,
+        inWinePrefix = recipe.loader == ModLoaderType.LOVELY,
+    )
+
+    internal fun modDestinationDir(
+        recipe: AccessibilityModRecipe,
+        gameDir: File,
+        winePrefix: File? = null,
+    ): File {
         val dir = when (recipe.loader) {
             ModLoaderType.MELONLOADER -> File(gameDir, "Mods")
             ModLoaderType.BEPINEX -> File(gameDir, "BepInEx/plugins")
             ModLoaderType.RELOADED_II -> File(gameDir, "Reloaded-II/Mods/${recipe.id}")
             ModLoaderType.SMAPI -> File(gameDir, "Mods")
             ModLoaderType.MODTHESPIRE -> File(gameDir, "mods")
-            ModLoaderType.LOVELY -> File(gameDir, "Mods/${recipe.id}")
+            ModLoaderType.LOVELY -> {
+                requireNotNull(winePrefix) { "Lovely recipes need a Wine prefix" }
+                lovelyModsDir(recipe, winePrefix)
+            }
             ModLoaderType.PATCH -> gameDir
         }
         dir.mkdirs()
         return dir
     }
 
-    private fun stageDownloadedPayload(payload: File, destDir: File, gameDir: File): List<String> {
+    /** Lovely's mods root (for example AppData/Roaming/Balatro/Mods) for this recipe. */
+    internal fun lovelyModsDir(recipe: AccessibilityModRecipe, winePrefix: File): File {
+        val relative = recipe.userModsDir
+            .ifBlank { "AppData/Roaming/${recipe.gameName}/Mods" }
+            .replace('\\', '/')
+            .trim('/')
+        return File(wineUserHome(winePrefix), relative)
+    }
+
+    /** Top-level folder Lovely loads inside [lovelyModsDir], for example Mods/Blindfold. */
+    internal fun lovelyModFolder(recipe: AccessibilityModRecipe, winePrefix: File): File {
+        val folder = recipe.modFolder
+            .replace('\\', '/')
+            .trim('/')
+            .ifBlank { recipe.id }
+        return File(lovelyModsDir(recipe, winePrefix), folder)
+    }
+
+    /** Prefers VoxDeck's Wine user, then the first real user folder in the prefix. */
+    internal fun wineUserHome(winePrefix: File): File {
+        val usersDir = File(winePrefix, "drive_c/users")
+        val preferred = File(usersDir, ImageFs.USER)
+        if (preferred.isDirectory) return preferred
+        val other = usersDir.listFiles()
+            ?.filter { it.isDirectory && !it.name.equals("Public", ignoreCase = true) }
+            ?.sortedBy { it.name }
+            ?.firstOrNull()
+        return other ?: preferred
+    }
+
+    internal fun findWinePrefix(gameDir: File): File? {
+        var current: File? = runCatching { gameDir.canonicalFile }.getOrElse { gameDir.absoluteFile }
+        while (current != null) {
+            if (current.name == ".wine" && File(current, "drive_c").isDirectory) return current
+            current = current.parentFile
+        }
+        return null
+    }
+
+    internal fun resolveWinePrefix(
+        context: Context?,
+        libraryItem: LibraryItem?,
+        gameDir: File,
+    ): File? {
+        if (context != null && libraryItem != null) {
+            runCatching {
+                if (ContainerUtils.hasContainer(context, libraryItem.appId)) {
+                    val root = ContainerUtils.getContainer(context, libraryItem.appId).rootDir
+                    if (root != null) {
+                        val prefix = File(root, ".wine")
+                        if (prefix.isDirectory) return prefix
+                    }
+                }
+            }
+        }
+        return findWinePrefix(gameDir)
+    }
+
+    private fun removeLegacyAppDataModFolder(recipe: AccessibilityModRecipe, winePrefix: File): Boolean {
+        val modsDir = runCatching { lovelyModsDir(recipe, winePrefix).canonicalFile }.getOrNull() ?: return false
+        val legacyDir = runCatching { File(modsDir, recipe.id).canonicalFile }.getOrNull() ?: return false
+        if (legacyDir.path == modsDir.path || !legacyDir.path.startsWith(modsDir.path + File.separator)) return false
+        if (!legacyDir.exists()) return false
+        val ok = legacyDir.deleteRecursively()
+        if (ok) {
+            Timber.i("[VoxDeckMods] Removed stale Lovely mod folder %s", legacyDir)
+        } else {
+            Timber.w("[VoxDeckMods] Could not fully remove stale Lovely mod folder %s", legacyDir)
+        }
+        return ok
+    }
+
+    private fun prefixRelativePath(prefix: File, file: File): String? = runCatching {
+        prefix.canonicalFile.toPath().relativize(file.canonicalFile.toPath())
+            .toString().replace('\\', '/')
+    }.getOrNull()
+
+    private fun relativeFiles(root: File, dir: File): List<String> {
+        if (!dir.isDirectory) return emptyList()
+        val rootPath = runCatching { root.canonicalFile.toPath() }.getOrElse { root.toPath() }
+        return dir.walkTopDown().filter { it.isFile }.mapNotNull { file ->
+            runCatching {
+                rootPath.relativize(file.canonicalFile.toPath()).toString().replace('\\', '/')
+            }.getOrNull()
+        }.toList()
+    }
+
+    private fun removeLegacyGameFolderMod(recipe: AccessibilityModRecipe, gameDir: File): Boolean {
+        val legacyDir = File(gameDir, "Mods/${recipe.id}")
+        if (!legacyDir.exists()) return false
+        val root = runCatching { gameDir.canonicalFile }.getOrElse { gameDir.absoluteFile }
+        val legacy = runCatching { legacyDir.canonicalFile }.getOrNull() ?: return false
+        if (!legacy.path.startsWith(root.path + File.separator)) return false
+        val ok = legacy.deleteRecursively()
+        if (ok) {
+            pruneEmptyDirectories(legacy.parentFile ?: gameDir, root)
+            Timber.i("[VoxDeckMods] Removed legacy Lovely mod folder %s", legacy)
+        } else {
+            Timber.w("[VoxDeckMods] Could not fully remove legacy Lovely mod folder %s", legacy)
+        }
+        return ok
+    }
+
+    private fun deleteTree(dir: File): Int {
+        if (!dir.exists()) return 0
+        var removed = 0
+        dir.walkBottomUp().forEach { file ->
+            if (file == dir) return@forEach
+            if (file.isFile) {
+                if (file.delete()) removed++
+            } else if (file.isDirectory) {
+                file.delete()
+            }
+        }
+        dir.delete()
+        return removed
+    }
+
+    private fun pruneEmptyDirectories(dir: File, stopAt: File) {
+        var current: File? = runCatching { dir.canonicalFile }.getOrNull()
+        val stop = runCatching { stopAt.canonicalFile }.getOrNull() ?: stopAt
+        val stopPrefix = stop.path.trimEnd(File.separatorChar) + File.separator
+        while (current != null && current.path.startsWith(stopPrefix)) {
+            val children = current.listFiles()
+            if (children == null || children.isNotEmpty()) break
+            if (!current.delete()) break
+            current = current.parentFile
+        }
+    }
+
+    /** Removes empty subdirectories left behind under a stale mod folder, then prunes upward. */
+    private fun pruneEmptyTree(dir: File, stopAt: File) {
+        if (!dir.isDirectory) return
+        dir.walkBottomUp().forEach { entry ->
+            if (entry.isDirectory && entry.listFiles().isNullOrEmpty()) {
+                entry.delete()
+            }
+        }
+        pruneEmptyDirectories(dir, stopAt)
+    }
+
+    private fun stageDownloadedPayload(payload: File, destDir: File, manifestRoot: File): List<String> {
         val lower = payload.name.lowercase()
         return if (lower.endsWith(".zip")) {
-            extractZipTracking(payload, destDir, gameDir)
+            extractZipTracking(payload, destDir, manifestRoot)
         } else {
             destDir.mkdirs()
             val out = File(destDir, payload.name)
             payload.copyTo(out, overwrite = true)
-            val rel = gameDir.canonicalFile.toPath().relativize(out.canonicalFile.toPath())
+            val rel = manifestRoot.canonicalFile.toPath().relativize(out.canonicalFile.toPath())
                 .toString().replace('\\', '/')
             listOf(rel)
         }
@@ -444,6 +749,13 @@ object AccessibilityModInstaller {
                         backups.add(backupArr.optString(i, ""))
                     }
                 }
+                val prefixArr = obj.optJSONArray("prefixFiles")
+                val prefixFiles = mutableListOf<String>()
+                if (prefixArr != null) {
+                    for (i in 0 until prefixArr.length()) {
+                        prefixFiles.add(prefixArr.optString(i, ""))
+                    }
+                }
                 out[id] = InstalledModRecord(
                     recipeId = id,
                     modName = obj.optString("modName", id),
@@ -451,6 +763,7 @@ object AccessibilityModInstaller {
                     installedAtMs = obj.optLong("installedAtMs", 0L),
                     relativePaths = files.filter { it.isNotBlank() },
                     backupPaths = backups.filter { it.isNotBlank() },
+                    prefixPaths = prefixFiles.filter { it.isNotBlank() },
                 )
             }
             out
@@ -478,6 +791,9 @@ object AccessibilityModInstaller {
                     val backupArr = JSONArray()
                     rec.backupPaths.forEach { backupArr.put(it) }
                     put("backups", backupArr)
+                    val prefixArr = JSONArray()
+                    rec.prefixPaths.forEach { prefixArr.put(it) }
+                    put("prefixFiles", prefixArr)
                 },
             )
         }

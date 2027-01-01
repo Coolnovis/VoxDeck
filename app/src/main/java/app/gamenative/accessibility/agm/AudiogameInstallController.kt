@@ -48,6 +48,7 @@ sealed interface GameInstallState {
         override val key: GameInstallKey,
         val gameName: String,
         val installedPath: String,
+        val completionMessage: String? = null,
     ) : GameInstallState
 
     data class Failed(
@@ -93,13 +94,22 @@ object AudiogameInstallController {
         cacheDirName: String,
         onProgress: (String) -> Unit,
     ) -> Result<File> = { context, recipe, collectionDirName, cacheDirName, onProgress ->
-        AudiogameInstaller.install(
-            context = context,
-            recipe = recipe,
-            collectionDirName = collectionDirName,
-            cacheDirName = cacheDirName,
-            onProgress = onProgress,
-        )
+        if (collectionDirName == app.gamenative.accessibility.jvpa.JvpaInstaller.COLLECTION_DIR_NAME) {
+            app.gamenative.accessibility.jvpa.JvpaInstaller.install(
+                context = context,
+                recipe = recipe,
+                forceReinstall = false,
+                onProgress = onProgress,
+            )
+        } else {
+            AudiogameInstaller.install(
+                context = context,
+                recipe = recipe,
+                collectionDirName = collectionDirName,
+                cacheDirName = cacheDirName,
+                onProgress = onProgress,
+            )
+        }
     }
 
     /** Test seam: how the install foreground service is started. */
@@ -127,6 +137,7 @@ object AudiogameInstallController {
         recipe: AudiogameRecipe,
         collectionDirName: String = AGM_COLLECTION_DIR_NAME,
         cacheDirName: String = AGM_CACHE_DIR_NAME,
+        forceReinstall: Boolean = false,
     ) {
         val key = GameInstallKey(collectionDirName, recipe.id)
         synchronized(this) {
@@ -148,9 +159,22 @@ object AudiogameInstallController {
         runCatching { serviceStarter(appContext) }
             .onFailure { Timber.w(it, "[VoxDeckAGM] Could not start the install foreground service") }
         scope.launch {
-            val result = installRunner(appContext, recipe, collectionDirName, cacheDirName) { progress ->
-                _state.value = GameInstallState.Running(key, recipe.name, progress)
-                announcer(progress)
+            val result = if (forceReinstall &&
+                collectionDirName == app.gamenative.accessibility.jvpa.JvpaInstaller.COLLECTION_DIR_NAME
+            ) {
+                app.gamenative.accessibility.jvpa.JvpaInstaller.install(
+                    context = appContext,
+                    recipe = recipe,
+                    forceReinstall = true,
+                ) { progress ->
+                    _state.value = GameInstallState.Running(key, recipe.name, progress)
+                    announcer(progress)
+                }
+            } else {
+                installRunner(appContext, recipe, collectionDirName, cacheDirName) { progress ->
+                    _state.value = GameInstallState.Running(key, recipe.name, progress)
+                    announcer(progress)
+                }
             }
             result.onSuccess { dir ->
                 // Register the folder durably right here, not when a tab
@@ -167,6 +191,117 @@ object AudiogameInstallController {
                 Timber.e(err, "[VoxDeckAGM] Install failed for %s", recipe.name)
                 _state.value = GameInstallState.Failed(key, recipe.name, message)
                 announcer("Failed to install ${recipe.name}: $message")
+            }
+        }
+    }
+
+    /**
+     * Updates RetroArch across all installed JVPA games in the background
+     * foreground service, downloading `RetroArch.zip` at most once.
+     */
+    fun startJvpaRetroArchUpdateAll(
+        context: Context,
+        recipes: List<AudiogameRecipe>,
+        onlyOutdated: Boolean = true,
+    ) {
+        val key = GameInstallKey(
+            app.gamenative.accessibility.jvpa.JvpaInstaller.COLLECTION_DIR_NAME,
+            app.gamenative.accessibility.jvpa.JvpaInstaller.RETROARCH_BATCH_ID,
+        )
+        synchronized(this) {
+            if (_state.value is GameInstallState.Running) {
+                Timber.i("[VoxDeckJVPA] Ignoring RetroArch batch update; another install is already running")
+                return
+            }
+            _state.value = GameInstallState.Running(
+                key,
+                "JVPA RetroArch",
+                "Starting RetroArch update for installed JVPA games",
+            )
+        }
+        val appContext = context.applicationContext
+        announcer("Starting RetroArch update for installed JVPA games")
+        runCatching { serviceStarter(appContext) }
+            .onFailure { Timber.w(it, "[VoxDeckJVPA] Could not start the install foreground service") }
+        scope.launch {
+            val result = app.gamenative.accessibility.jvpa.JvpaInstaller.updateRetroArchForAllInstalled(
+                context = appContext,
+                recipes = recipes,
+                onlyOutdated = onlyOutdated,
+            ) { progress ->
+                _state.value = GameInstallState.Running(key, "JVPA RetroArch", progress)
+                announcer(progress)
+            }
+            result.onSuccess { updatedCount ->
+                val msg = if (updatedCount > 0) {
+                    "Updated RetroArch for $updatedCount JVPA game${if (updatedCount == 1) "" else "s"}."
+                } else {
+                    "RetroArch is already up to date for all installed JVPA games."
+                }
+                _state.value = GameInstallState.Succeeded(
+                    key = key,
+                    gameName = "JVPA RetroArch",
+                    installedPath = "",
+                    completionMessage = msg,
+                )
+                announcer(msg)
+            }.onFailure { err ->
+                val message = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                Timber.e(err, "[VoxDeckJVPA] RetroArch batch update failed")
+                _state.value = GameInstallState.Failed(key, "JVPA RetroArch", message)
+                announcer("Failed to update RetroArch: $message")
+            }
+        }
+    }
+
+    /**
+     * Updates RetroArch and all outdated installed JVPA games in one foreground
+     * service run (matching desktop JVPAGames's "Update all").
+     */
+    fun startJvpaUpdateAll(
+        context: Context,
+        recipes: List<AudiogameRecipe>,
+    ) {
+        val key = GameInstallKey(
+            app.gamenative.accessibility.jvpa.JvpaInstaller.COLLECTION_DIR_NAME,
+            app.gamenative.accessibility.jvpa.JvpaInstaller.UPDATE_ALL_BATCH_ID,
+        )
+        synchronized(this) {
+            if (_state.value is GameInstallState.Running) {
+                Timber.i("[VoxDeckJVPA] Ignoring JVPA Update All; another install is already running")
+                return
+            }
+            _state.value = GameInstallState.Running(
+                key,
+                "JVPA Updates",
+                "Starting JVPA updates",
+            )
+        }
+        val appContext = context.applicationContext
+        announcer("Starting JVPA updates")
+        runCatching { serviceStarter(appContext) }
+            .onFailure { Timber.w(it, "[VoxDeckJVPA] Could not start the install foreground service") }
+        scope.launch {
+            val result = app.gamenative.accessibility.jvpa.JvpaInstaller.updateAllInstalled(
+                context = appContext,
+                recipes = recipes,
+            ) { progress ->
+                _state.value = GameInstallState.Running(key, "JVPA Updates", progress)
+                announcer(progress)
+            }
+            result.onSuccess { msg ->
+                _state.value = GameInstallState.Succeeded(
+                    key = key,
+                    gameName = "JVPA Updates",
+                    installedPath = "",
+                    completionMessage = msg,
+                )
+                announcer(msg)
+            }.onFailure { err ->
+                val message = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                Timber.e(err, "[VoxDeckJVPA] JVPA Update All failed")
+                _state.value = GameInstallState.Failed(key, "JVPA Updates", message)
+                announcer("JVPA update failed: $message")
             }
         }
     }

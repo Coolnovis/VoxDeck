@@ -186,6 +186,7 @@ import app.gamenative.utils.launchdependencies.BionicSteamAssetsDependency
 import app.gamenative.utils.downloader.DXWrapperDownloader
 import app.gamenative.utils.downloader.GraphicsDriverDownloader
 import app.gamenative.utils.PreInstallSteps
+import app.gamenative.utils.ProtonCrypt32Fix
 import app.gamenative.utils.SteamHostAuth
 import app.gamenative.utils.SteamInstallScriptRegistry
 import app.gamenative.utils.RedistComponents
@@ -2757,9 +2758,9 @@ fun XServerScreen(
                             RedistComponents.applyForLaunch(container, appId)
 
                             // Mali Venus (X11 and Gamescope) extracts the DXVK-Sarek Mali build
-                            // instead of the configured DXVK (see MaliVenus.venusDxvk); stage it
-                            // before DXVK is extracted and before extractGraphicsDriverFiles
-                            // reads the config.
+                            // for DXVK 1.x/2.x and keeps the configured DXVK 3.x build (see
+                            // MaliVenus.venusDxvk); stage it before DXVK is extracted and
+                            // before extractGraphicsDriverFiles reads the config.
                             val venusDxvk = MaliVenus.venusDxvk(
                                 MaliVenus.decide(
                                     context,
@@ -2767,6 +2768,7 @@ fun XServerScreen(
                                     container.getContainerVariant().equals(Container.GLIBC, ignoreCase = true),
                                 ).venusActive,
                                 xServerState.value.dxwrapper,
+                                xServerState.value.dxwrapperConfig?.get("version"),
                             )
                             if (venusDxvk != null) {
                                 val config = DXVKHelper.parseConfig(xServerState.value.dxwrapperConfig?.toString())
@@ -2804,6 +2806,11 @@ fun XServerScreen(
                                 screenReaderSpoof = container.getExtra("screenReaderSpoof", "NVDA"),
                                 appId = appId,
                                 container = container,
+                            )
+                            app.gamenative.accessibility.jvpa.JvpaLanguage.applyLaunchEnvironment(
+                                context = context,
+                                appId = appId,
+                                envVars = envVars,
                             )
                             extractArm64ecInputDLLs(context, container) // REQUIRED: Uses updated xinput1_3 main.c from x86_64 build, prevents crashes with 3+ players, avoids need for input shim dlls.
                             extractx86_64InputDlls(context, container)
@@ -4881,6 +4888,7 @@ private fun setupXEnvironment(
     val session = guestSession.incrementAndGet()
     val isX11Display = sessionDisplay == SessionDisplay.X11
     ProcessHelper.hardKillStaleWineProcesses()
+    ProtonCrypt32Fix.applyIfNeeded(context, xServerState.value.wineInfo.path)
     VenusTrace.stop()
     PresentExtension.setKeepCpuWindowContent(false)
 
@@ -5297,7 +5305,10 @@ private fun setupXEnvironment(
     if (maliVenusActive && sessionDisplay == SessionDisplay.GAMESCOPE) {
         // Split ICD: gamescope and Xwayland stay on the normal Mali gamescope stack (the gamescope
         // ICD shim + gndrm set by applyGamescopeEnv); only the Wine/game command gets the Venus env.
-        MaliVenus.applyGamescopeSessionEnv(envVars)
+        val bcnEmulation =
+            KeyValueSet(container?.getGraphicsDriverConfig() ?: Container.DEFAULT_GRAPHICSDRIVERCONFIG)
+                .get("bcnEmulation", "auto") ?: "auto"
+        MaliVenus.applyGamescopeSessionEnv(envVars, bcnEmulation)
         (guestProgramLauncherComponent as? BionicProgramLauncherComponent)
             ?.setGamescopeGuestEnv(MaliVenus.gamescopeGuestEnv(context))
     } else if (maliVenusActive) {

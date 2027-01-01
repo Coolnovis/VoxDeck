@@ -46,7 +46,7 @@ class JvpaRomTest {
 
     @Test
     fun bundledSpecsAreWellFormed() {
-        assertEquals(9, JvpaRomSpecs.all.size)
+        assertEquals(13, JvpaRomSpecs.all.size)
         for (spec in JvpaRomSpecs.all) {
             assertTrue(spec.romSubdirs.isNotEmpty())
             assertTrue(spec.extensions.isNotEmpty())
@@ -66,8 +66,12 @@ class JvpaRomTest {
                 assertTrue(subdir in spec.romSubdirs)
             }
         }
-        // Every catalog game + live-added tekken collection has a ROM spec.
-        for (id in listOf("sor1", "sor2", "brucelee", "fireemblem", "pokemon", "sf2turbo", "ffcollection", "dragonball", "tekken")) {
+        // Every live catalog game + legacy sor1/sor2 has a ROM spec.
+        for (id in listOf(
+            "sor", "sor1", "sor2", "brucelee", "fireemblem",
+            "pokemon", "sf2turbo", "ffcollection", "dragonball",
+            "tekken", "monkey", "r2r", "digimon",
+        )) {
             assertTrue("Missing ROM spec for $id", JvpaRomSpecs.forGame(id) != null)
         }
     }
@@ -191,9 +195,9 @@ class JvpaRomTest {
     @Test
     fun matchSpecPrefersKnownCrcThenAcceptAnythingRouting() {
         val specs = JvpaRomSpecs.all
-        val sor1 = JvpaRomSpecs.forGame("sor1")!!
-        val knownCrc = sor1.knownRoms.single().crc32
-        assertEquals("sor1", JvpaRom.matchSpec(specs, "dump.gen", knownCrc)?.gameId)
+        val sor = JvpaRomSpecs.forGame("sor")!!
+        val knownCrc = sor.knownRoms.first().crc32
+        assertEquals("sor", JvpaRom.matchSpec(specs, "dump.gen", knownCrc)?.gameId)
         // Unknown CRC: loose files are only attributed to the accept-anything
         // packages, by extension.
         assertEquals("pokemon", JvpaRom.matchSpec(specs, "Some Game.gba", "00000000")?.gameId)
@@ -204,6 +208,31 @@ class JvpaRomTest {
         assertEquals(null, JvpaRom.matchSpec(specs, "Some Game.bin", "00000000"))
         assertEquals(null, JvpaRom.matchSpec(specs, "Some Game.gen", "00000000"))
         assertEquals(null, JvpaRom.matchSpec(specs, "readme.txt", "00000000"))
+    }
+
+    @Test
+    fun newCollectionsAcceptTheirDiscAndRomFormats() {
+        val gameFolder = createTempDir("jvpa-new-specs-test")
+        try {
+            val dbSpec = JvpaRomSpecs.forGame("dragonball")!!
+            val fbPlacement = JvpaRom.placeRom(dbSpec, gameFolder, "Dragon Ball Final Bout.chd") {
+                ByteArrayInputStream("ps1-disc".toByteArray())
+            } as JvpaRomPlacement.Placed
+            assertTrue("PS1 Final Bout disc should be recognized without CRC warning", fbPlacement.recognized)
+            assertTrue(File(gameFolder, "roms/Dragon Ball Final Bout.chd").isFile)
+
+            val monkeySpec = JvpaRomSpecs.forGame("monkey")!!
+            assertTrue(monkeySpec.acceptsExtension("Escape from Monkey Island.iso"))
+            assertTrue(monkeySpec.acceptsExtension("Escape from Monkey Island.chd"))
+
+            val r2rSpec = JvpaRomSpecs.forGame("r2r")!!
+            assertTrue(r2rSpec.acceptsExtension("Ready 2 Rumble Round 2.iso"))
+
+            val digimonSpec = JvpaRomSpecs.forGame("digimon")!!
+            assertTrue(digimonSpec.acceptsExtension("Digimon Rumble Arena.chd"))
+        } finally {
+            gameFolder.deleteRecursively()
+        }
     }
 
     @Test

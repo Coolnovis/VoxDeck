@@ -123,23 +123,43 @@ object MaliVenus {
      * to keep the configured wrapper unchanged. Applies to every Mali Venus route: X11 and
      * Gamescope (Venus on).
      *
-     * The Venus ICD sends DXVK's SPIR-V to the phone's Mali driver directly; the bionic Vulkan
-     * wrapper's SPIR-V passes never run there. DXVK 1.10.x wraps every texture fetch in an
-     * OpSelect whose condition is an OpConstantComposite bool vector built from a specialization
-     * constant. The Mali shader compiler miscompiles that vector: the fetch reads as unbound and
-     * returns zero, so the frame DXVK presents is black. The wrapper works around it with
-     * SPIRV-Tools' FixMaliSpecConstantCompositePass; DXVK-Sarek's Mali build avoids the pattern
-     * (it disables the unbound-texture optimization for vendor ID 0x13B5, which Venus reports
-     * from the host GPU). Only a Mali Venus session changes: non-Mali GPUs and non-Venus
-     * sessions keep the configured wrapper, and wrappers that are not DXVK (WineD3D, VKD3D,
-     * CNC DDraw) are left alone.
+     * DXVK 1.x uses the Sarek Mali build. The Venus ICD sends DXVK's SPIR-V to the phone's Mali
+     * driver directly; the bionic Vulkan wrapper's SPIR-V passes never run there. DXVK 1.10.x
+     * wraps every texture fetch in an OpSelect whose condition is an OpConstantComposite bool
+     * vector built from a specialization constant. The Mali shader compiler miscompiles that
+     * vector: the fetch reads as unbound and returns zero, so the frame DXVK presents is black.
+     * The wrapper works around it with SPIRV-Tools' FixMaliSpecConstantCompositePass;
+     * DXVK-Sarek's Mali build avoids the pattern (it disables the unbound-texture optimization
+     * for vendor ID 0x13B5, which Venus reports from the host GPU).
+     *
+     * DXVK 2.x and newer keep the configured build: they require Vulkan 1.3, and the ICD built
+     * by tools/venus/build-icd.sh for Android API 35 reports Vulkan 1.3.354 (the old API 29
+     * build reported 1.1.354, so DXVK 2.0+ dropped Venus). They do not use the 1.10.x pattern,
+     * and the Mali compat layer reports and emulates the features they require, including
+     * dual-source blending. [dxvkVersion] is the configured version (dxwrapperConfig
+     * "version"); when it is empty the version suffix of [dxwrapper] is used. Only a Mali Venus
+     * session changes: non-Mali GPUs and non-Venus sessions keep the configured wrapper, and
+     * wrappers that are not DXVK (WineD3D, VKD3D, CNC DDraw) are left alone.
      */
     @JvmStatic
-    fun venusDxvk(venusActive: Boolean, dxwrapper: String): String? {
+    fun venusDxvk(venusActive: Boolean, dxwrapper: String, dxvkVersion: String? = null): String? {
         if (!venusActive) return null
         val id = dxwrapper.trim().lowercase()
         if (!id.startsWith("dxvk")) return null
+        if (isDxvk2OrNewer(id, dxvkVersion)) return null
         return if (id == VENUS_DXVK) null else VENUS_DXVK
+    }
+
+    /** True when the configured or id version is DXVK 2.x or newer (e.g. "2.7.1-1-gplasync-0"). */
+    private fun isDxvk2OrNewer(dxwrapperId: String, dxvkVersion: String?): Boolean {
+        val versions = listOf(
+            dxvkVersion?.trim()?.removePrefix("dxvk-"),
+            dxwrapperId.removePrefix("dxvk-"),
+        )
+        return versions.any { version ->
+            val major = version?.substringBefore('.')?.toIntOrNull()
+            major != null && major >= 2
+        }
     }
 
     /**
@@ -206,10 +226,38 @@ object MaliVenus {
      * overrides this with [gamescopeGuestEnv].
      */
     @JvmStatic
-    fun applyGamescopeSessionEnv(envVars: EnvVars) {
+    fun applyGamescopeSessionEnv(envVars: EnvVars, bcnEmulation: String = "auto") {
         envVars.put(MaliCompatLayer.ENABLE_ENV, "0")
         envVars.put("DD_VENUS", "0")
-        VenusTrace.log("env split: DROIDDECK_MALI_COMPAT=0 DD_VENUS=0 in session; Venus env is guest-only")
+        // Keep the wrapper's libbcn_layer.so unloaded from both gamescope and the Wine guest:
+        // its exit-time static mutex destructor crashes gamescope, and the guest uses the Venus
+        // ICD plus DroidDeck's compat layer. The wrapper-gamenative wrapper (loaded by the
+        // gamescope ICD shim on this stack) emulates BC textures itself; wrapper-gamenative-20261120
+        // carries GameNative/mesa PR #31/#32 (BCn emulation without the layer). WRAPPER_EMULATE_BCN
+        // follows the container's bcnEmulation setting (auto = 3 probes native formats and
+        // emulates the rest, full = 2 emulates every BC format). The 20261120 wrapper picks its
+        // GPU BCn path automatically after a self-test (WRAPPER_BCN_FORCE_CPU=1 forces CPU; it
+        // does not read WRAPPER_BCN_GPU), reads WRAPPER_USE_BCN_CACHE and WRAPPER_ASTC_BLOCK
+        // ("4x4" default, "8x8" low quality), and keeps the layer off when DISABLE_BCN_COMPUTE
+        // is already set.
+        envVars.remove("ENABLE_BCN_COMPUTE")
+        envVars.remove("BCN_COMPUTE_AUTO")
+        envVars.put("DISABLE_BCN_COMPUTE", "1")
+        envVars.put(
+            "WRAPPER_EMULATE_BCN",
+            when (bcnEmulation.trim().lowercase()) {
+                "auto" -> "3"
+                "full" -> "2"
+                "none" -> "0"
+                else -> "1"
+            },
+        )
+        envVars.put("WRAPPER_USE_BCN_CACHE", "1")
+        envVars.put("WRAPPER_ASTC_BLOCK", "4x4")
+        VenusTrace.log(
+            "env split: DROIDDECK_MALI_COMPAT=0 DD_VENUS=0, DISABLE_BCN_COMPUTE=1, " +
+                "WRAPPER_EMULATE_BCN=${envVars.get("WRAPPER_EMULATE_BCN")} in session; Venus env is guest-only",
+        )
     }
 
     /**
