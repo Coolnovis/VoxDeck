@@ -186,6 +186,7 @@ import app.gamenative.utils.launchdependencies.BionicSteamAssetsDependency
 import app.gamenative.utils.downloader.DXWrapperDownloader
 import app.gamenative.utils.downloader.GraphicsDriverDownloader
 import app.gamenative.utils.PreInstallSteps
+import app.gamenative.utils.ProtonCrypt32Fix
 import app.gamenative.utils.SteamHostAuth
 import app.gamenative.utils.SteamInstallScriptRegistry
 import app.gamenative.utils.RedistComponents
@@ -4880,6 +4881,7 @@ private fun setupXEnvironment(
     val session = guestSession.incrementAndGet()
     val isX11Display = sessionDisplay == SessionDisplay.X11
     ProcessHelper.hardKillStaleWineProcesses()
+    ProtonCrypt32Fix.applyIfNeeded(context, xServerState.value.wineInfo.path)
     VenusTrace.stop()
     PresentExtension.setKeepCpuWindowContent(false)
 
