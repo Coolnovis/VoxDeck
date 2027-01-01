@@ -13,7 +13,7 @@ library is compiled here from the revisions in `tools/venus/pins.env`:
 
 | File | Built from | Recipe |
 | --- | --- | --- |
-| `assets/venus/libvulkan_virtio.so` | Mesa `MESA_VERSION` + DroidDeck's `tools/venus/mesa-venus-vtest.patch` at `DROIDDECK_COMMIT`; X11 headers from zchwen `HELPERS_COMMIT` | `build-icd.sh` (NDK, `-Dplatforms=android,x11`, `vk_icd*` exports added, XCB linked against empty SONAME stubs) |
+| `assets/venus/libvulkan_virtio.so` | Mesa `MESA_VERSION` (`MESA_REPO` tag commit `MESA_COMMIT`, release archive checked against `MESA_TARBALL_SHA256`) + DroidDeck's `tools/venus/mesa-venus-vtest.patch` at `DROIDDECK_COMMIT` + `mesa-bionic-pthread.patch`; X11 headers from zchwen `HELPERS_COMMIT` | `build-icd.sh` (NDK API 35, `-Dplatforms=android,x11 -Dplatform-sdk-version=35`, `vk_icd*` exports added, XCB linked against empty SONAME stubs) |
 | `assets/venus/linuxfs/usr/local/lib/droiddeck-mali/libVkLayer_droiddeck_mali_compat.so` and its `.json` manifest | DroidDeck `tools/venus/layer` at `DROIDDECK_COMMIT`, plus `layer-bionic.patch` (`getprogname()`) and `layer-device-fix.patch` (`geometryStreams`) | `build-layer.sh` (NDK clang, 16 KB alignment) |
 | `jniLibs/arm64-v8a/libvirgl_test_server.so`, `libvirgl_render_server.so`, `libvenus_virglrenderer.so` | virglrenderer `VIRGLRENDERER_VERSION` at its tag + DroidDeck's three `virglrenderer-*.patch` at `DROIDDECK_COMMIT` | `build-vtest.sh` (NDK, `-Dvenus=true`, vtest server) |
 | `jniLibs/arm64-v8a/libepoxy.so` | libepoxy `LIBEPOXY_VERSION` | `build-vtest.sh` (NDK, meson) |
@@ -25,6 +25,29 @@ server's `NEEDED` changed with `patchelf`) so VoxDeck's own `libvirglrenderer.so
 `tools/venus/pins.env` also keeps `DROIDDECK_COMPONENTS_TAG`/`DROIDDECK_COMPONENTS_SHA256` for
 reference only: that is the `Droid-Deck/DroidDeck-Components` release (`venus.tzst`) that held
 these bionic vtest files before VoxDeck built them from source. No VoxDeck build step uses it.
+
+The bionic ICD is built for Android API 35. Mesa 26.2.5's
+`src/virtio/vulkan/vn_instance.h` caps `VN_MAX_API_VERSION` under `ANDROID_STRICT` to Vulkan 1.1
+below API 33, 1.3 from API 33 and 1.4 from API 36; its Android strict extension whitelist
+(`src/vulkan/util/vk_extensions.py`) exposes `VK_KHR_maintenance5`, `VK_KHR_maintenance6` and
+`VK_KHR_load_store_op_none` only from API 35 (and `VK_KHR_pipeline_library` from API 31). The
+previous API 29 build reported Vulkan 1.1.354, so DXVK 2.0+ skipped the Venus device ("Skipping:
+Device does not support Vulkan 1.3"). The API 35 build reports Vulkan 1.3.354, the minimum of
+`VN_MAX_API_VERSION`, the host/protocol version (host Mali reports 1.4.343) and Mesa's 1.4.354
+headers. DroidDeck's glibc ICD has no Android cap and reports 1.4; VoxDeck's bionic NDK r27
+toolchain tops out at API 35, which is enough for DXVK 2.x and 3.x. `MaliVenus.venusDxvk` now
+keeps the configured DXVK 2.x or newer build on Venus; DXVK 1.x picks still fall back to
+`dxvk-1.11.1-sarek` for the 1.10.x Mali shader bug described below.
+
+At API 35 Mesa's build enables Android's native C11 `<threads.h>` (`thrd_create@LIBC_R`, ...),
+which bionic only has from API 30; the modern flavor still supports `minSdk 29` (Android 10).
+`mesa-bionic-pthread.patch` stops Mesa's `meson.build` from setting `HAVE_THRD_CREATE` on Android,
+so it compiles its pthread-based C11 emulation (`src/c11/impl/threads_posix.c`), as the API 29
+build did. The ICD's undefined libc symbols stay at `@LIBC`/`@LIBC_O` only.
+
+The hashes of the staged Venus files (ICD, layer, layer manifest and the four `jniLibs`) are
+recorded in `tools/venus/venus.sha256`; verify them from the repo root with
+`sha256sum -c tools/venus/venus.sha256`.
 
 ### Rebuilding and updating
 
@@ -136,8 +159,9 @@ The source pins, hash list and rebuild/verify script for the Mali payload are
 adds "Mali gamescope payload active." on every Mali gamescope session. On X11 with Venus the Venus
 env is applied to the whole session. On Gamescope + Venus the ICD is split per process: gamescope
 and Xwayland use the normal Mali gamescope stack (shim ICD + gndrm) and only the Wine/game command
-gets the Venus env. Gamescope with Venus off, Gamescope with Venus on and X11 with Venus on still
-need a phone test.
+gets the Venus env. A Pixel 9a (Mali-G715, Android 17) phone test ran Gamescope + Venus +
+Wrapper-gamenative + DXVK 3.2.1-1-gplasync-0 for a long session; Gamescope with Venus off and
+X11 with Venus on were not tested in that run.
 
 ## DXVK 1.10.3 and geometryStreams
 
@@ -163,16 +187,33 @@ passing probe routes to Venus. A failure speaks one short line naming the failed
 normal graphics active. Venus probe failed: ...") and uses the normal path; load, call and parse
 failures are caught, so an unexpected Mali driver does not crash.
 
-## Not verified here
+## Verification
 
-Build and JVM unit tests only: this workspace has no Mali phone. The ICD, layer, server libraries
-and the gamescope payloads were built and inspected (`readelf`: bionic, arm64, 16 KB-aligned LOAD
-segments, expected `NEEDED`/exports; the Mali payload carries upstream gamescope `9bae61d2` and
-VoxDeck's rebuilt `bin/Xwayland`, and both binaries in the Mali payload rebuild byte-for-byte with
-`rebuild-payload.sh`), not run on a device. The host Vulkan probe was built and its
-parser/status logic unit-tested, not run on a phone driver. The phone test must show DXVK accepts
-the GPU (layer reports the missing features), the vtest server starts on `vtest.sock`, Gamescope
-works on Mali with Venus off and Venus on, and X11 works with Venus on; the log should show the
-probe result and the spoken status line. If Gamescope still reports ENOTCONN, set container env
-`GNDRM_LOG_DAEMON=1` and `GNDRM_LOG_SHIM=1` (both known env vars in the app) and send the Wine
-log.
+The ICD, layer, server libraries and gamescope payloads were built and inspected (`readelf`:
+bionic, arm64, 16 KB-aligned LOAD segments, expected `NEEDED`/exports; the Mali payload carries
+upstream gamescope `9bae61d2` and VoxDeck's rebuilt `bin/Xwayland`, and both binaries in the Mali
+payload rebuild byte-for-byte with `rebuild-payload.sh`). The API 35 ICD is built from the verified
+Mesa 26.2.5 archive and inspected (compile flags `-DANDROID_API_LEVEL=35 -DANDROID_STRICT`, exported
+`vk_icd*` entry points); the layer asset rebuilds byte-for-byte from the pinned DroidDeck source
+plus VoxDeck's patches (sha256 `34224a52d99e6fc115df9873196f7305f16a0b95d0b60a1ceac1a9e4c8ed7325`).
+The host Vulkan probe was built and its parser/status logic unit-tested.
+
+Phone test on a Pixel 9a (Mali-G715, Android 17), Hearthstone container, Gamescope,
+Wrapper-gamenative, DXVK-GPLASYNC 3.2.1-1 (`dxvk-3.2.1-1-gplasync-0`), Mali Venus on:
+
+* `dxgi.log`: `DXVK: v3.2.1-1-gplasync` and
+  `Found device: Virtio-GPU Venus (Mali-G715) (venus 26.2.5)`.
+* `d3d11.log`: `D3D_FEATURE_LEVEL_11_0`, 1280x720 swapchain, 32 cached shaders, 8 compiler threads,
+  no DXVK errors.
+* Session ran a long time (gn-vkshim proxy submit #67532, ATOMIC heartbeat #67519), with only
+  `VK_LAYER_DROIDDECK_mali_compat` loaded and no `libbcn_layer`. It ended with
+  `[gamescopereaper] reaper: No guest process left. Ending session.` and
+  `[gamescope] launch: Primary child shut down!`, with no BCN mutex crash, no fdsan error and no
+  new crash logcat entries.
+* Exit-time noise: after the game exited, Wine aborted on
+  `unimplemented function UIAutomationCore.DLL.UiaDisconnectAllProviders` (from Hearthstone.exe),
+  and gamescope printed `drmModeRmFB failed: Bad file descriptor` during teardown.
+
+DXVK 2.7.1 on Mali Venus, X11 with Venus on and Gamescope with Venus off were not tested in this
+run. If Gamescope still reports ENOTCONN, set container env `GNDRM_LOG_DAEMON=1` and
+`GNDRM_LOG_SHIM=1` (both known env vars in the app) and send the Wine log.
