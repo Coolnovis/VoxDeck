@@ -41,6 +41,8 @@ data class AccessibilityModRecipe(
     /** For [ModLoaderType.PATCH] recipes: the zip that copies over the game folder, and its folder inside the zip. */
     val directUrl: String = "",
     val patchFolder: String = "patch",
+    /** True when this game needs VoxDeck's native sapi.dll bridge via sapi=n,b. */
+    val sapiBridge: Boolean = false,
 )
 
 object AccessibilityModRecipes {
@@ -95,6 +97,7 @@ object AccessibilityModRecipes {
                     notes = obj.optString("notes", ""),
                     directUrl = obj.optString("directUrl", "").trim(),
                     patchFolder = obj.optString("patchFolder", "patch").ifBlank { "patch" },
+                    sapiBridge = obj.optBoolean("sapiBridge", false),
                 ),
             )
         }

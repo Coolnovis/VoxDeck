@@ -2,6 +2,12 @@ package app.gamenative.accessibility.speech
 
 import android.content.Context
 import app.gamenative.accessibility.agm.AudiogameInstaller
+import app.gamenative.accessibility.mods.AccessibilityModInstaller
+import app.gamenative.accessibility.mods.AccessibilityModRecipe
+import app.gamenative.accessibility.mods.AccessibilityModRecipes
+import app.gamenative.utils.ContainerUtils
+import app.gamenative.utils.PreInstallSteps
+import com.winlator.container.Container
 import com.winlator.core.WineRegistryEditor
 import com.winlator.core.envvars.EnvVars
 import com.winlator.xenvironment.ImageFs
@@ -56,6 +62,8 @@ object VoxDeckSpeechBridgeInjector {
         envVars: EnvVars,
         isWin64: Boolean,
         screenReaderSpoof: String = "NVDA",
+        appId: String = "",
+        container: Container? = null,
     ) {
         val prepareStarted = System.nanoTime() / 1_000_000L
         val winePrefix = File(imageFs.wineprefix)
@@ -95,8 +103,8 @@ object VoxDeckSpeechBridgeInjector {
             System.nanoTime() / 1_000_000L - speechStageStarted,
         )
 
-        // Prefer VoxDeck's native SAPI 5 COM bridge DLL over Wine's speech-dispatcher stub.
-        ensureSapiOverride(envVars)
+        // Only games whose installed accessibility recipe opts in use VoxDeck's native SAPI bridge.
+        applySapiOverrideForGame(context, envVars, appId, container)
 
         val wineAccessStarted = System.nanoTime() / 1_000_000L
         Timber.i("[VoxDeckBridge] prepareForWineLaunch stage wine-access start")
@@ -318,6 +326,48 @@ object VoxDeckSpeechBridgeInjector {
             if (separator > 0) result[entry.substring(0, separator)] = entry.substring(separator + 1)
         }
         return result
+    }
+
+    /** Adds the SAPI override only for the current game's installed opt-in recipe. */
+    internal fun applySapiOverrideForGame(
+        context: Context,
+        envVars: EnvVars,
+        appId: String,
+        container: Container?,
+    ): Boolean {
+        val gameDir = container?.let { PreInstallSteps.getGameDir(it) }?.takeIf { it.isDirectory }
+        return applySapiOverrideForRecipe(
+            envVars = envVars,
+            recipes = AccessibilityModRecipes.load(context),
+            appId = appId,
+            gameDir = gameDir,
+        )
+    }
+
+    internal fun applySapiOverrideForRecipe(
+        envVars: EnvVars,
+        recipes: List<AccessibilityModRecipe>,
+        appId: String,
+        gameDir: File?,
+    ): Boolean {
+        if (!isSapiBridgeEnabledForGame(recipes, appId, gameDir)) return false
+        ensureSapiOverride(envVars)
+        return true
+    }
+
+    internal fun isSapiBridgeEnabledForGame(
+        recipes: List<AccessibilityModRecipe>,
+        appId: String,
+        gameDir: File?,
+    ): Boolean {
+        if (gameDir == null || !gameDir.isDirectory) return false
+        val gameId = runCatching { ContainerUtils.extractGameIdFromContainerId(appId) }.getOrNull() ?: return false
+        return recipes.any { recipe ->
+            recipe.sapiBridge &&
+                recipe.steamAppId > 0 &&
+                recipe.steamAppId == gameId &&
+                AccessibilityModInstaller.getInstalledRecord(gameDir, recipe.id) != null
+        }
     }
 
     /** Adds VoxDeck's native SAPI override once, keeping all existing DLL overrides in order. */

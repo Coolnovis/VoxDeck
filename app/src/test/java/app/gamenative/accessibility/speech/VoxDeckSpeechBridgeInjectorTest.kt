@@ -2,6 +2,9 @@ package app.gamenative.accessibility.speech
 
 import app.gamenative.accessibility.agm.AudiogameInstaller
 import app.gamenative.accessibility.agm.AudiogameSetupRunner
+import app.gamenative.accessibility.mods.AccessibilityModInstaller
+import app.gamenative.accessibility.mods.AccessibilityModRecipes
+import app.gamenative.accessibility.mods.InstalledModRecord
 import com.winlator.core.WineRegistryEditor
 import com.winlator.core.envvars.EnvVars
 import java.io.File
@@ -841,5 +844,51 @@ class VoxDeckSpeechBridgeInjectorTest {
             "winmm=n,b;SAPI=native,builtin",
             VoxDeckSpeechBridgeInjector.mergeSapiOverride("winmm=n,b;SAPI=native,builtin"),
         )
+    }
+
+    @Test
+    fun `sapi override is only added for a game with an installed opt-in recipe`() {
+        val gameDir = Files.createTempDirectory("voxdeck-sapi-recipe").toFile()
+        try {
+            val recipes = AccessibilityModRecipes.parseJson(
+                File("src/main/assets/voxdeck/accessibility-mod-recipes.json").readText(),
+            )
+            val envVars = EnvVars()
+            envVars.putAll("WINEDLLOVERRIDES=winmm=n,b")
+
+            assertFalse(
+                "No installed recipe must not add sapi",
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertEquals("winmm=n,b", envVars.get("WINEDLLOVERRIDES"))
+
+            AccessibilityModInstaller.saveManifestEntry(
+                gameDir,
+                InstalledModRecord(
+                    recipeId = "balatro-blindfold",
+                    modName = "Blindfold",
+                    versionTag = "v1.3.1",
+                    installedAtMs = 1L,
+                    relativePaths = emptyList(),
+                ),
+            )
+            assertTrue(
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertTrue(
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(envVars, recipes, "STEAM_2379780", gameDir),
+            )
+            assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+
+            val otherGameEnv = EnvVars()
+            otherGameEnv.putAll("WINEDLLOVERRIDES=winmm=n,b")
+            assertFalse(
+                "A different game/container must not add sapi",
+                VoxDeckSpeechBridgeInjector.applySapiOverrideForRecipe(otherGameEnv, recipes, "STEAM_1113000", gameDir),
+            )
+            assertEquals("winmm=n,b", otherGameEnv.get("WINEDLLOVERRIDES"))
+        } finally {
+            gameDir.deleteRecursively()
+        }
     }
 }

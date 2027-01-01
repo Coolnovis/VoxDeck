@@ -135,6 +135,7 @@
       "modRepo": "bradjrenshaw/blindfold",
       "modAssetPattern": "*.zip",
       "wineDllOverrides": "version=n,b",
+      "sapiBridge": true,
       "notes": "Installs Lovely Injector (version.dll) and the Blindfold accessibility mod for Balatro."
     },
     {
