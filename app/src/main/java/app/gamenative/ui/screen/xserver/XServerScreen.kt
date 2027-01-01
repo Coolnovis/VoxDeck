@@ -5105,6 +5105,7 @@ private fun setupXEnvironment(
         if (!container.isLaunchRealSteam && !container.isLaunchBionicSteam) envVars.put("PROTON_DISABLE_LSTEAMCLIENT", "1")
 
         envVars.putAll(container.envVars)
+        app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
         if (container.isLoadMods && !bootToContainer && !testGraphics) ModDllOverrides.apply(container, envVars)
         StoreLaunch.applyEnvironment(envVars, storeLaunchEnvironment)
         immersiveHooks?.windowsVr?.afterContainerEnvironmentMerged(envVars, container)
@@ -5298,6 +5299,7 @@ private fun setupXEnvironment(
         MaliVenus.applyNormalEnv(envVars)
     }
 
+    app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
     guestProgramLauncherComponent.envVars = EnvVars().apply { putAll(envVars) }
 
     val gameTerminationCallback = Callback<Int> { status ->

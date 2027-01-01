@@ -38,6 +38,7 @@ object VoxDeckSpeechBridgeInjector {
     internal const val WINE_ACCESS_PROGRESS_ENV = "VOXDECK_SPEECH_PROGRESS"
     internal const val SESSION_DESKTOP = "shell"
     private const val RUN_REG_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+    private const val SAPI_DLL_OVERRIDE = "sapi=n,b"
 
     internal data class WineAccessExecResult(val exitCode: Int, val output: String)
     internal data class WineAccessBridge(val port: Int, val token: String)
@@ -95,11 +96,7 @@ object VoxDeckSpeechBridgeInjector {
         )
 
         // Prefer VoxDeck's native SAPI 5 COM bridge DLL over Wine's speech-dispatcher stub.
-        val existingOverrides = envVars.get("WINEDLLOVERRIDES")
-        if (!existingOverrides.contains("sapi=")) {
-            val next = if (existingOverrides.isBlank()) "sapi=n,b" else "$existingOverrides;sapi=n,b"
-            envVars.put("WINEDLLOVERRIDES", next)
-        }
+        ensureSapiOverride(envVars)
 
         val wineAccessStarted = System.nanoTime() / 1_000_000L
         Timber.i("[VoxDeckBridge] prepareForWineLaunch stage wine-access start")
@@ -322,6 +319,30 @@ object VoxDeckSpeechBridgeInjector {
         }
         return result
     }
+
+    /** Adds VoxDeck's native SAPI override once, keeping all existing DLL overrides in order. */
+    internal fun ensureSapiOverride(envVars: EnvVars) {
+        val current = envVars.get("WINEDLLOVERRIDES")
+        val merged = mergeSapiOverride(current)
+        if (merged != current) envVars.put("WINEDLLOVERRIDES", merged)
+    }
+
+    internal fun mergeSapiOverride(current: String): String {
+        val trimmed = current.trim()
+        if (trimmed.isNotEmpty() && hasDllOverride(trimmed, "sapi")) return current
+        if (trimmed.isEmpty()) return SAPI_DLL_OVERRIDE
+        val separator = if (trimmed.endsWith(";")) "" else ";"
+        return "$trimmed$separator$SAPI_DLL_OVERRIDE"
+    }
+
+    private fun hasDllOverride(value: String, dll: String): Boolean =
+        value.split(';')
+            .flatMap { it.substringBefore('=').split(',', ' ', '\t') }
+            .map { raw ->
+                val base = raw.trim().replace('\\', '/').substringAfterLast('/').removePrefix("*")
+                (if (base.endsWith(".dll", ignoreCase = true)) base.dropLast(4) else base).lowercase(Locale.ROOT)
+            }
+            .any { it == dll.lowercase(Locale.ROOT) }
 
     /** Uses the live bridge port and token, never a stale copy from the game environment. */
     internal fun buildWineAccessLaunchEnv(

@@ -816,4 +816,30 @@ class VoxDeckSpeechBridgeInjectorTest {
             prefix.deleteRecursively()
         }
     }
+
+    @Test
+    fun `container overrides keep winmm and append sapi once`() {
+        val envVars = EnvVars()
+        envVars.putAll("WINEDLLOVERRIDES=winmm=n,b")
+
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+
+        assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+        assertEquals("sapi=n,b", VoxDeckSpeechBridgeInjector.mergeSapiOverride(""))
+    }
+
+    @Test
+    fun `sapi override is not duplicated when already present`() {
+        val envVars = EnvVars()
+        envVars.putAll("WINEDLLOVERRIDES=winmm=n,b;sapi=n,b")
+
+        VoxDeckSpeechBridgeInjector.ensureSapiOverride(envVars)
+
+        assertEquals("winmm=n,b;sapi=n,b", envVars.get("WINEDLLOVERRIDES"))
+        assertEquals(
+            "winmm=n,b;SAPI=native,builtin",
+            VoxDeckSpeechBridgeInjector.mergeSapiOverride("winmm=n,b;SAPI=native,builtin"),
+        )
+    }
 }
