@@ -13,6 +13,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <mmreg.h>
 #include <objbase.h>
 #include <oaidl.h>
 #include <oleauto.h>
@@ -48,6 +49,41 @@ static const GUID IID_ISpNotifySource_Local =
 // IID_ISpeechVoice (Dispatch): {269316D8-57BD-11D2-9EEE-00C04F797396}
 static const GUID IID_ISpeechVoice_Local =
     {0x269316D8, 0x57BD, 0x11D2, {0x9E, 0xEE, 0x00, 0xC0, 0x4F, 0x79, 0x73, 0x96}};
+// ISpDataKey: {14056581-E16C-11D2-BB90-00C04F8EE6C0}
+static const GUID IID_ISpDataKey_Local =
+    {0x14056581, 0xE16C, 0x11D2, {0xBB, 0x90, 0x00, 0xC0, 0x4F, 0x8E, 0xE6, 0xC0}};
+// ISpObjectTokenCategory: {2D3D3845-39AF-4850-BBF9-40B49780011D}
+static const GUID IID_ISpObjectTokenCategory_Local =
+    {0x2D3D3845, 0x39AF, 0x4850, {0xBB, 0xF9, 0x40, 0xB4, 0x97, 0x80, 0x01, 0x1D}};
+// CLSID_SpObjectTokenCategory: {A910187F-0C7A-45AC-92CC-59EDAFB77B53}
+static const GUID CLSID_SpObjectTokenCategory_Local =
+    {0xA910187F, 0x0C7A, 0x45AC, {0x92, 0xCC, 0x59, 0xED, 0xAF, 0xB7, 0x7B, 0x53}};
+// ISpObjectToken: {14056589-E16C-11D2-BB90-00C04F8EE6C0}
+static const GUID IID_ISpObjectToken_Local =
+    {0x14056589, 0xE16C, 0x11D2, {0xBB, 0x90, 0x00, 0xC0, 0x4F, 0x8E, 0xE6, 0xC0}};
+// CLSID_SpObjectToken: {EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}
+static const GUID CLSID_SpObjectToken_Local =
+    {0xEF411752, 0x3736, 0x4CB4, {0x9C, 0x8C, 0x8E, 0xF4, 0xCC, 0xB5, 0x8E, 0xFE}};
+// IEnumSpObjectTokens: {06B64F9E-7FDA-11D2-B4F2-00C04F797396}
+static const GUID IID_IEnumSpObjectTokens_Local =
+    {0x06B64F9E, 0x7FDA, 0x11D2, {0xB4, 0xF2, 0x00, 0xC0, 0x4F, 0x79, 0x73, 0x96}};
+// ISpStreamFormat: {BED530BE-2606-4F4D-A1C0-54C5CDA5566F}
+static const GUID IID_ISpStreamFormat_Local =
+    {0xBED530BE, 0x2606, 0x4F4D, {0xA1, 0xC0, 0x54, 0xC5, 0xCD, 0xA5, 0x56, 0x6F}};
+// ISpStream: {12E3CCA9-7518-44C5-A5E7-BA5A79CB929E}
+static const GUID IID_ISpStream_Local =
+    {0x12E3CCA9, 0x7518, 0x44C5, {0xA5, 0xE7, 0xBA, 0x5A, 0x79, 0xCB, 0x92, 0x9E}};
+// CLSID_SpStream: {715D9C59-4442-11D2-9605-00C04F8EE628}
+static const GUID CLSID_SpStream_Local =
+    {0x715D9C59, 0x4442, 0x11D2, {0x96, 0x05, 0x00, 0xC0, 0x4F, 0x8E, 0xE6, 0x28}};
+// SPDFID_WaveFormatEx: {C31ADBAE-527F-4FF5-A230-F62BB61FF70C}
+static const GUID SPDFID_WaveFormatEx_Local =
+    {0xC31ADBAE, 0x527F, 0x4FF5, {0xA2, 0x30, 0xF6, 0x2B, 0xB6, 0x1F, 0xF7, 0x0C}};
+// Internal interface only VoxDeck's ISpStream answers: {7A3C5E2C-9D41-4F6A-B8E3-5C1D2A9F0E47}
+static const GUID IID_VoxDeckSpStreamInternal =
+    {0x7A3C5E2C, 0x9D41, 0x4F6A, {0xB8, 0xE3, 0x5C, 0x1D, 0x2A, 0x9F, 0x0E, 0x47}};
+// SPERR_NOT_FOUND from sapi.h.
+constexpr HRESULT SPERR_NOT_FOUND_HR = static_cast<HRESULT>(0x8004503Au);
 
 // CLSID_SpMemoryStream: {5FB7EF7D-DFF4-468A-B6B7-2FCBD188F994}
 static const GUID CLSID_SpMemoryStream_Local =
@@ -354,6 +390,15 @@ void set_text(VARIANT *res, const wchar_t *value) {
     res->vt = res->bstrVal ? VT_BSTR : VT_EMPTY;
 }
 
+/** Allocates a SAPI string with CoTaskMemAlloc, the allocator SAPI callers free with. */
+LPWSTR alloc_co_string(const wchar_t *value) {
+    if (!value) return nullptr;
+    const size_t bytes = (wcslen(value) + 1) * sizeof(wchar_t);
+    auto *out = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+    if (out) std::memcpy(out, value, bytes);
+    return out;
+}
+
 /**
  * True for warm-up text a game renders only to measure or slice, never to say: the alphabet or
  * digits in order, forwards or backwards ("a b c d ...", "zyxw...", "0 1 2 ... 9"). Real game text
@@ -516,9 +561,75 @@ void render_into_output(IUnknown *output, const wchar_t *text, long sapiRate, bo
 bool is_memory_output(IUnknown *output);
 extern const GUID IID_VoxDeckStreamInternal;
 
+// Binary-compatible SAPI DDK interfaces used by Prism's SAPI backend.
+struct IEnumSpObjectTokensBinary;
+struct ISpObjectTokenCategoryBinary;
+
+struct ISpDataKeyBinary : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE SetData(LPCWSTR, ULONG, const BYTE *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetData(LPCWSTR, ULONG *, BYTE *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetStringValue(LPCWSTR, LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetStringValue(LPCWSTR, LPWSTR *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDWORD(LPCWSTR, DWORD) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDWORD(LPCWSTR, DWORD *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE OpenKey(LPCWSTR, ISpDataKeyBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateKey(LPCWSTR, ISpDataKeyBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE DeleteKey(LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE DeleteValue(LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EnumKeys(ULONG, LPWSTR *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EnumValues(ULONG, LPWSTR *) = 0;
+};
+
+struct ISpObjectTokenCategoryBinary : public ISpDataKeyBinary {
+    virtual HRESULT STDMETHODCALLTYPE SetId(LPCWSTR, BOOL) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetId(LPWSTR *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDataKey(int, ISpDataKeyBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EnumTokens(LPCWSTR, LPCWSTR, IEnumSpObjectTokensBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultTokenId(LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDefaultTokenId(LPWSTR *) = 0;
+};
+
+struct ISpObjectTokenBinary : public ISpDataKeyBinary {
+    virtual HRESULT STDMETHODCALLTYPE SetId(LPCWSTR, LPCWSTR, BOOL) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetId(LPWSTR *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCategory(ISpObjectTokenCategoryBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown *, DWORD, REFIID, void **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetStorageFileName(REFCLSID, LPCWSTR, LPCWSTR, ULONG, LPWSTR *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveStorageFileName(REFCLSID, LPCWSTR, BOOL) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Remove(const CLSID *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE IsUISupported(LPCWSTR, void *, ULONG, IUnknown *, BOOL *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE DisplayUI(HWND, LPCWSTR, LPCWSTR, void *, ULONG, IUnknown *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE MatchesAttributes(LPCWSTR, BOOL *) = 0;
+};
+
+struct IEnumSpObjectTokensBinary : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Next(ULONG, ISpObjectTokenBinary **, ULONG *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Skip(ULONG) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reset() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Clone(IEnumSpObjectTokensBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Item(ULONG, ISpObjectTokenBinary **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCount(ULONG *) = 0;
+};
+
+struct ISpStreamFormatBinary : public IStream {
+    virtual HRESULT STDMETHODCALLTYPE GetFormat(GUID *, WAVEFORMATEX **) = 0;
+};
+
+struct ISpStreamBinary : public ISpStreamFormatBinary {
+    virtual HRESULT STDMETHODCALLTYPE SetBaseStream(IStream *, REFGUID, const WAVEFORMATEX *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetBaseStream(IStream **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE BindToFile(LPCWSTR, int, const GUID *, const WAVEFORMATEX *, ULONGLONG) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Close() = 0;
+};
+
+ISpObjectTokenBinary *voxdeck_voice_token();
+ISpStreamBinary *new_default_spstream();
+bool query_voxdeck_spstream(IUnknown *object, ISpStreamBinary **out);
+void render_into_spstream(ISpStreamBinary *stream, const wchar_t *text, long sapiRate);
+
 class VoxDeckSpVoice final : public ISpVoiceBinary, public ISpeechVoiceBinary {
 public:
-    VoxDeckSpVoice() : m_ref(1), m_rate(0), m_volume(100), m_priority(0), m_timeout(10000), m_streamNum(0), m_outputStream(nullptr) {
+    VoxDeckSpVoice() : m_ref(1), m_rate(0), m_volume(100), m_priority(0), m_timeout(10000), m_streamNum(0), m_outputStream(nullptr), m_spStreamOutput(nullptr) {
         InterlockedIncrement(&g_moduleRefs);
         m_doneEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
     }
@@ -526,6 +637,7 @@ public:
     ~VoxDeckSpVoice() {
         if (m_doneEvent) CloseHandle(m_doneEvent);
         if (m_outputStream) m_outputStream->Release();
+        if (m_spStreamOutput) m_spStreamOutput->Release();
         InterlockedDecrement(&g_moduleRefs);
     }
 
@@ -585,8 +697,22 @@ public:
     }
 
     // ISpVoice
-    HRESULT STDMETHODCALLTYPE SetOutput(IUnknown *, BOOL) override {
-        trace("voxdeck-sapi: SpVoice SetOutput (early-bound)\n");
+    HRESULT STDMETHODCALLTYPE SetOutput(IUnknown *stream, BOOL fAllowFormatChanges) override {
+        trace("voxdeck-sapi: SpVoice SetOutput(%s, allowFormatChanges=%d)\n",
+              stream ? "stream" : "default", fAllowFormatChanges ? 1 : 0);
+        if (m_spStreamOutput) {
+            m_spStreamOutput->Release();
+            m_spStreamOutput = nullptr;
+        }
+        if (stream) {
+            ISpStreamBinary *spStream = nullptr;
+            if (query_voxdeck_spstream(stream, &spStream) && spStream) {
+                m_spStreamOutput = spStream;
+                trace("voxdeck-sapi: SpVoice SetOutput -> uses VoxDeck ISpStream\n");
+            } else {
+                trace("voxdeck-sapi: SpVoice SetOutput -> accepted external stream\n");
+            }
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetOutputObjectToken(void **pp) override {
@@ -594,15 +720,43 @@ public:
         return S_FALSE;
     }
     HRESULT STDMETHODCALLTYPE GetOutputStream(void **pp) override {
-        if (pp) *pp = nullptr;
-        return S_FALSE;
+        trace("voxdeck-sapi: SpVoice GetOutputStream called\n");
+        if (!pp) return E_POINTER;
+        *pp = nullptr;
+        if (m_spStreamOutput) {
+            HRESULT hr = m_spStreamOutput->QueryInterface(IID_ISpStreamFormat_Local, pp);
+            trace("voxdeck-sapi: SpVoice GetOutputStream -> stored stream hr=0x%08lX\n", static_cast<unsigned long>(hr));
+            return hr;
+        }
+        ISpStreamBinary *stream = new_default_spstream();
+        if (!stream) {
+            trace("voxdeck-sapi: SpVoice GetOutputStream -> E_OUTOFMEMORY\n");
+            return E_OUTOFMEMORY;
+        }
+        HRESULT hr = stream->QueryInterface(IID_ISpStreamFormat_Local, pp);
+        stream->Release();
+        trace("voxdeck-sapi: SpVoice GetOutputStream -> default PCM stream hr=0x%08lX\n", static_cast<unsigned long>(hr));
+        return hr;
     }
     HRESULT STDMETHODCALLTYPE Pause() override { return S_OK; }
     HRESULT STDMETHODCALLTYPE Resume() override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE SetVoice(void *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetVoice(void *token) override {
+        trace("voxdeck-sapi: SpVoice SetVoice(%p) -> S_OK\n", token);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE GetVoice(void **pp) override {
-        if (pp) *pp = nullptr;
-        return S_FALSE;
+        trace("voxdeck-sapi: SpVoice GetVoice called\n");
+        if (!pp) return E_POINTER;
+        *pp = nullptr;
+        ISpObjectTokenBinary *token = voxdeck_voice_token();
+        if (!token) {
+            trace("voxdeck-sapi: SpVoice GetVoice -> E_OUTOFMEMORY\n");
+            return E_OUTOFMEMORY;
+        }
+        token->AddRef();
+        *pp = token;
+        trace("voxdeck-sapi: SpVoice GetVoice -> S_OK (VoxDeck)\n");
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE Speak(LPCWSTR pwcs, DWORD dwFlags, ULONG *pulStreamNumber) override {
@@ -619,6 +773,7 @@ public:
             bridge_speak(pwcs, dwFlags, m_rate, m_volume);
         }
         render_into_output(m_outputStream, pwcs, m_rate, warmUp);
+        if (m_spStreamOutput) render_into_spstream(m_spStreamOutput, pwcs, m_rate);
         return S_OK;
     }
 
@@ -875,9 +1030,375 @@ private:
     LONG m_streamNum;
     HANDLE m_doneEvent;
     IUnknown *m_outputStream;
+    ISpStreamBinary *m_spStreamOutput;
     long m_eventInterests = 0;
     long m_alertBoundary = 0;
 };
+
+// SAPI DDK voice token, token enumerator and token category. Prism's SAPI backend creates
+// CLSID_SpObjectTokenCategory, calls SetId(SPCAT_VOICES), enumerates one token and then asks
+// ISpVoice::GetVoice for it. These objects keep that path inside VoxDeck's native sapi.dll.
+ISpObjectTokenCategoryBinary *new_voice_token_category();
+IEnumSpObjectTokensBinary *new_voice_token_enum(ULONG position);
+
+class VoxDeckObjectToken final : public ISpObjectTokenBinary {
+public:
+    VoxDeckObjectToken() : m_ref(1) { InterlockedIncrement(&g_moduleRefs); }
+    ~VoxDeckObjectToken() { InterlockedDecrement(&g_moduleRefs); }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        HRESULT hr = query(riid, ppv);
+        trace_iid("SpObjectToken", riid, hr);
+        return hr;
+    }
+    HRESULT query(REFIID riid, void **ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_ISpDataKey_Local) ||
+            IsEqualIID(riid, IID_ISpObjectToken_Local)) {
+            *ppv = static_cast<ISpObjectTokenBinary *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+
+    // ISpDataKey
+    HRESULT STDMETHODCALLTYPE SetData(LPCWSTR, ULONG, const BYTE *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetData(LPCWSTR, ULONG *pcbData, BYTE *) override {
+        if (pcbData) *pcbData = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetStringValue(LPCWSTR, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetStringValue(LPCWSTR pszValueName, LPWSTR *ppszValue) override {
+        if (!ppszValue) return E_POINTER;
+        *ppszValue = nullptr;
+        const std::string key = pszValueName ? to_utf8(pszValueName) : "(default)";
+        const wchar_t *value = nullptr;
+        if (!pszValueName || !*pszValueName || lstrcmpiW(pszValueName, L"Name") == 0) {
+            value = L"VoxDeck";
+        } else if (lstrcmpiW(pszValueName, L"Language") == 0) {
+            value = L"409";
+        } else if (lstrcmpiW(pszValueName, L"Vendor") == 0) {
+            value = L"VoxDeck";
+        } else if (lstrcmpiW(pszValueName, L"Gender") == 0) {
+            value = L"Female";
+        } else if (lstrcmpiW(pszValueName, L"Age") == 0) {
+            value = L"Adult";
+        } else if (lstrcmpiW(pszValueName, L"CLSID") == 0) {
+            value = L"{96749377-3391-11D2-9EE3-00C04F797396}";
+        }
+        if (!value) {
+            trace("voxdeck-sapi: SpObjectToken GetStringValue(%s) -> not found\n", key.c_str());
+            return SPERR_NOT_FOUND_HR;
+        }
+        LPWSTR out = alloc_co_string(value);
+        if (!out) return E_OUTOFMEMORY;
+        *ppszValue = out;
+        trace("voxdeck-sapi: SpObjectToken GetStringValue(%s) -> %s\n", key.c_str(), to_utf8(value).c_str());
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetDWORD(LPCWSTR, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDWORD(LPCWSTR, DWORD *pdwValue) override {
+        if (pdwValue) *pdwValue = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OpenKey(LPCWSTR pszSubKeyName, ISpDataKeyBinary **ppSubKey) override {
+        if (!ppSubKey) return E_POINTER;
+        *ppSubKey = nullptr;
+        if (pszSubKeyName && lstrcmpiW(pszSubKeyName, L"Attributes") == 0) {
+            AddRef();
+            *ppSubKey = static_cast<ISpDataKeyBinary *>(this);
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE CreateKey(LPCWSTR, ISpDataKeyBinary **ppSubKey) override {
+        if (ppSubKey) *ppSubKey = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE DeleteKey(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DeleteValue(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE EnumKeys(ULONG, LPWSTR *ppszSubKeyName) override {
+        if (ppszSubKeyName) *ppszSubKeyName = nullptr;
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE EnumValues(ULONG, LPWSTR *ppszValueName) override {
+        if (ppszValueName) *ppszValueName = nullptr;
+        return S_FALSE;
+    }
+
+    // ISpObjectToken
+    HRESULT STDMETHODCALLTYPE SetId(LPCWSTR, LPCWSTR pszTokenId, BOOL) override {
+        trace("voxdeck-sapi: SpObjectToken SetId(%s) -> S_OK\n",
+              pszTokenId ? to_utf8(pszTokenId).c_str() : "(null)");
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetId(LPWSTR *ppszCoMemTokenId) override {
+        if (!ppszCoMemTokenId) return E_POINTER;
+        *ppszCoMemTokenId = alloc_co_string(
+            L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck");
+        return *ppszCoMemTokenId ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetCategory(ISpObjectTokenCategoryBinary **ppTokenCategory) override {
+        if (!ppTokenCategory) return E_POINTER;
+        *ppTokenCategory = new_voice_token_category();
+        trace("voxdeck-sapi: SpObjectToken GetCategory -> %s\n",
+              *ppTokenCategory ? "S_OK" : "E_OUTOFMEMORY");
+        return *ppTokenCategory ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown *pUnkOuter, DWORD, REFIID riid, void **ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        *ppvObject = nullptr;
+        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+        VoxDeckSpVoice *voice = new (std::nothrow) VoxDeckSpVoice();
+        if (!voice) return E_OUTOFMEMORY;
+        HRESULT hr = voice->QueryInterface(riid, ppvObject);
+        voice->Release();
+        trace("voxdeck-sapi: SpObjectToken CreateInstance -> %s\n", SUCCEEDED(hr) ? "S_OK" : "failed");
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE GetStorageFileName(REFCLSID, LPCWSTR, LPCWSTR, ULONG, LPWSTR *ppszFilePath) override {
+        if (ppszFilePath) *ppszFilePath = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE RemoveStorageFileName(REFCLSID, LPCWSTR, BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Remove(const CLSID *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE IsUISupported(LPCWSTR, void *, ULONG, IUnknown *, BOOL *pfSupported) override {
+        if (pfSupported) *pfSupported = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DisplayUI(HWND, LPCWSTR, LPCWSTR, void *, ULONG, IUnknown *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE MatchesAttributes(LPCWSTR, BOOL *pfMatches) override {
+        if (pfMatches) *pfMatches = TRUE;
+        return S_OK;
+    }
+
+private:
+    LONG m_ref;
+};
+
+class VoxDeckVoiceTokenEnum final : public IEnumSpObjectTokensBinary {
+public:
+    explicit VoxDeckVoiceTokenEnum(ULONG position) : m_ref(1), m_pos(position) {
+        InterlockedIncrement(&g_moduleRefs);
+    }
+    ~VoxDeckVoiceTokenEnum() { InterlockedDecrement(&g_moduleRefs); }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        HRESULT hr = query(riid, ppv);
+        trace_iid("IEnumSpObjectTokens", riid, hr);
+        return hr;
+    }
+    HRESULT query(REFIID riid, void **ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IEnumSpObjectTokens_Local)) {
+            *ppv = static_cast<IEnumSpObjectTokensBinary *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Next(ULONG celt, ISpObjectTokenBinary **pelt, ULONG *pceltFetched) override {
+        if (!pelt) return E_POINTER;
+        if (pceltFetched) *pceltFetched = 0;
+        ULONG fetched = 0;
+        while (fetched < celt && m_pos < 1) {
+            ISpObjectTokenBinary *token = voxdeck_voice_token();
+            if (!token) break;
+            token->AddRef();
+            pelt[fetched++] = token;
+            ++m_pos;
+        }
+        if (pceltFetched) *pceltFetched = fetched;
+        HRESULT hr = (fetched == celt) ? S_OK : S_FALSE;
+        trace("voxdeck-sapi: IEnumSpObjectTokens Next(celt=%lu) -> fetched=%lu (%s)\n",
+              static_cast<unsigned long>(celt), static_cast<unsigned long>(fetched),
+              SUCCEEDED(hr) ? "S_OK" : "S_FALSE");
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override {
+        const ULONG left = (m_pos < 1) ? (1 - m_pos) : 0;
+        m_pos += (celt < left) ? celt : left;
+        return celt <= left ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Reset() override { m_pos = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumSpObjectTokensBinary **ppEnum) override {
+        if (!ppEnum) return E_POINTER;
+        *ppEnum = new (std::nothrow) VoxDeckVoiceTokenEnum(m_pos);
+        return *ppEnum ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE Item(ULONG index, ISpObjectTokenBinary **ppToken) override {
+        if (!ppToken) return E_POINTER;
+        *ppToken = nullptr;
+        if (index != 0) return E_INVALIDARG;
+        ISpObjectTokenBinary *token = voxdeck_voice_token();
+        if (!token) return E_OUTOFMEMORY;
+        token->AddRef();
+        *ppToken = token;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCount(ULONG *pCount) override {
+        if (!pCount) return E_POINTER;
+        *pCount = 1;
+        trace("voxdeck-sapi: IEnumSpObjectTokens GetCount -> 1\n");
+        return S_OK;
+    }
+
+private:
+    LONG m_ref;
+    ULONG m_pos;
+};
+
+bool is_voice_category_id(const wchar_t *categoryId) {
+    if (!categoryId) return false;
+    std::wstring value(categoryId);
+    while (!value.empty() && value.back() == L'\\') value.pop_back();
+    return lstrcmpiW(value.c_str(), L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices") == 0;
+}
+
+class VoxDeckTokenCategory final : public ISpObjectTokenCategoryBinary {
+public:
+    VoxDeckTokenCategory() : m_ref(1), m_categoryId(L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices") {
+        InterlockedIncrement(&g_moduleRefs);
+    }
+    ~VoxDeckTokenCategory() { InterlockedDecrement(&g_moduleRefs); }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        HRESULT hr = query(riid, ppv);
+        trace_iid("SpObjectTokenCategory", riid, hr);
+        return hr;
+    }
+    HRESULT query(REFIID riid, void **ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_ISpDataKey_Local) ||
+            IsEqualIID(riid, IID_ISpObjectTokenCategory_Local)) {
+            *ppv = static_cast<ISpObjectTokenCategoryBinary *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+
+    // ISpDataKey
+    HRESULT STDMETHODCALLTYPE SetData(LPCWSTR, ULONG, const BYTE *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetData(LPCWSTR, ULONG *pcbData, BYTE *) override {
+        if (pcbData) *pcbData = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetStringValue(LPCWSTR, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetStringValue(LPCWSTR, LPWSTR *ppszValue) override {
+        if (ppszValue) *ppszValue = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetDWORD(LPCWSTR, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDWORD(LPCWSTR, DWORD *pdwValue) override {
+        if (pdwValue) *pdwValue = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OpenKey(LPCWSTR, ISpDataKeyBinary **ppSubKey) override {
+        if (ppSubKey) *ppSubKey = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE CreateKey(LPCWSTR, ISpDataKeyBinary **ppSubKey) override {
+        if (ppSubKey) *ppSubKey = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE DeleteKey(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DeleteValue(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE EnumKeys(ULONG, LPWSTR *ppszSubKeyName) override {
+        if (ppszSubKeyName) *ppszSubKeyName = nullptr;
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE EnumValues(ULONG, LPWSTR *ppszValueName) override {
+        if (ppszValueName) *ppszValueName = nullptr;
+        return S_FALSE;
+    }
+
+    // ISpObjectTokenCategory
+    HRESULT STDMETHODCALLTYPE SetId(LPCWSTR pszCategoryId, BOOL) override {
+        const std::string id = pszCategoryId ? to_utf8(pszCategoryId) : "(null)";
+        if (!is_voice_category_id(pszCategoryId)) {
+            trace("voxdeck-sapi: SpObjectTokenCategory SetId(%s) -> SPERR_NOT_FOUND\n", id.c_str());
+            return SPERR_NOT_FOUND_HR;
+        }
+        m_categoryId = pszCategoryId;
+        trace("voxdeck-sapi: SpObjectTokenCategory SetId(%s) -> S_OK\n", id.c_str());
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetId(LPWSTR *ppszCoMemCategoryId) override {
+        if (!ppszCoMemCategoryId) return E_POINTER;
+        *ppszCoMemCategoryId = alloc_co_string(m_categoryId.c_str());
+        return *ppszCoMemCategoryId ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetDataKey(int, ISpDataKeyBinary **ppDataKey) override {
+        if (ppDataKey) *ppDataKey = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE EnumTokens(LPCWSTR pszReqAttribs, LPCWSTR, IEnumSpObjectTokensBinary **ppEnum) override {
+        if (!ppEnum) return E_POINTER;
+        *ppEnum = nullptr;
+        const std::string req = pszReqAttribs ? to_utf8(pszReqAttribs) : "";
+        IEnumSpObjectTokensBinary *enumerator = new_voice_token_enum(0);
+        if (!enumerator) return E_OUTOFMEMORY;
+        *ppEnum = enumerator;
+        trace("voxdeck-sapi: SpObjectTokenCategory EnumTokens(req=\"%s\") -> count=1 (VoxDeck)\n",
+              req.c_str());
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetDefaultTokenId(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDefaultTokenId(LPWSTR *ppszCoMemTokenId) override {
+        if (!ppszCoMemTokenId) return E_POINTER;
+        *ppszCoMemTokenId = alloc_co_string(
+            L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck");
+        return *ppszCoMemTokenId ? S_OK : E_OUTOFMEMORY;
+    }
+
+private:
+    LONG m_ref;
+    std::wstring m_categoryId;
+};
+
+VoxDeckObjectToken *voxdeck_voice_token_instance() {
+    static VoxDeckObjectToken *instance = new (std::nothrow) VoxDeckObjectToken();
+    return instance;
+}
+
+ISpObjectTokenBinary *voxdeck_voice_token() {
+    return static_cast<ISpObjectTokenBinary *>(voxdeck_voice_token_instance());
+}
+
+IEnumSpObjectTokensBinary *new_voice_token_enum(ULONG position) {
+    return new (std::nothrow) VoxDeckVoiceTokenEnum(position);
+}
+
+ISpObjectTokenCategoryBinary *new_voice_token_category() {
+    auto *category = new (std::nothrow) VoxDeckTokenCategory();
+    if (category) category->SetId(L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices", FALSE);
+    return category;
+}
 
 // Dual-interface bodies of ISpeechAudioFormat and ISpeechBaseStream/ISpeechMemoryStream, in
 // vtable order after IDispatch, so both early-bound (vtable) and late-bound (CreateObject)
@@ -1076,6 +1597,202 @@ void append_placeholder_speech(std::vector<unsigned char> &out, const wchar_t *t
         p += len;
     }
     emit(edgeMs, false);
+}
+
+/**
+ * Minimal ISpStream/ISpStreamFormat used by Prism's SAPI backend. It wraps the base IStream that
+ * Prism supplies through SetBaseStream and reports a PCM WAVEFORMATEX through GetFormat.
+ */
+class VoxDeckSpStream final : public ISpStreamBinary {
+public:
+    VoxDeckSpStream() : m_ref(1), m_base(nullptr) {
+        InterlockedIncrement(&g_moduleRefs);
+        m_formatId = SPDFID_WaveFormatEx_Local;
+        set_pcm_format(22050, 16, 1);
+    }
+    ~VoxDeckSpStream() {
+        if (m_base) m_base->Release();
+        InterlockedDecrement(&g_moduleRefs);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        HRESULT hr = query(riid, ppv);
+        trace_iid("SpStream", riid, hr);
+        return hr;
+    }
+    HRESULT query(REFIID riid, void **ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IStream) ||
+            IsEqualIID(riid, IID_ISpStreamFormat_Local) ||
+            IsEqualIID(riid, IID_ISpStream_Local) ||
+            IsEqualIID(riid, IID_VoxDeckSpStreamInternal)) {
+            *ppv = static_cast<ISpStreamBinary *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+
+    // IStream
+    HRESULT STDMETHODCALLTYPE Read(void *pv, ULONG cb, ULONG *pcbRead) override {
+        if (m_base) return m_base->Read(pv, cb, pcbRead);
+        if (pcbRead) *pcbRead = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void *pv, ULONG cb, ULONG *pcbWritten) override {
+        if (m_base) return m_base->Write(pv, cb, pcbWritten);
+        if (pcbWritten) *pcbWritten = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER *plibNewPosition) override {
+        if (m_base) return m_base->Seek(dlibMove, dwOrigin, plibNewPosition);
+        if (plibNewPosition) plibNewPosition->QuadPart = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER libNewSize) override {
+        return m_base ? m_base->SetSize(libNewSize) : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *pcbRead, ULARGE_INTEGER *pcbWritten) override {
+        return m_base ? m_base->CopyTo(pstm, cb, pcbRead, pcbWritten) : E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD grfCommitFlags) override {
+        return m_base ? m_base->Commit(grfCommitFlags) : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Revert() override { return m_base ? m_base->Revert() : E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override {
+        return m_base ? m_base->LockRegion(libOffset, cb, dwLockType) : E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override {
+        return m_base ? m_base->UnlockRegion(libOffset, cb, dwLockType) : E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG *pstatstg, DWORD grfStatFlag) override {
+        if (m_base) return m_base->Stat(pstatstg, grfStatFlag);
+        if (pstatstg) {
+            std::memset(pstatstg, 0, sizeof(*pstatstg));
+            pstatstg->type = STGTY_STREAM;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream **ppstm) override {
+        if (ppstm) *ppstm = nullptr;
+        return E_NOTIMPL;
+    }
+
+    // ISpStreamFormat
+    HRESULT STDMETHODCALLTYPE GetFormat(GUID *format, WAVEFORMATEX **wave) override {
+        if (format) *format = m_formatId;
+        if (wave) {
+            *wave = nullptr;
+            auto *copy = static_cast<WAVEFORMATEX *>(CoTaskMemAlloc(sizeof(WAVEFORMATEX) + m_wave.cbSize));
+            if (!copy) return E_OUTOFMEMORY;
+            std::memcpy(copy, &m_wave, sizeof(WAVEFORMATEX));
+            *wave = copy;
+        }
+        trace("voxdeck-sapi: SpStream GetFormat -> PCM %lu Hz %u-bit %u channel(s)\n",
+              static_cast<unsigned long>(m_wave.nSamplesPerSec), m_wave.wBitsPerSample, m_wave.nChannels);
+        return S_OK;
+    }
+
+    // ISpStream
+    HRESULT STDMETHODCALLTYPE SetBaseStream(IStream *stream, REFGUID format, const WAVEFORMATEX *wave) override {
+        if (m_base) {
+            m_base->Release();
+            m_base = nullptr;
+        }
+        if (stream) {
+            stream->AddRef();
+            m_base = stream;
+        }
+        m_formatId = format;
+        if (wave && wave->wFormatTag == WAVE_FORMAT_PCM && wave->nChannels > 0 &&
+            wave->nSamplesPerSec > 0 && wave->wBitsPerSample > 0) {
+            m_wave = *wave;
+            m_wave.cbSize = 0;
+        }
+        trace("voxdeck-sapi: SpStream SetBaseStream(stream=%s) -> S_OK PCM %lu Hz %u-bit %u channel(s)\n",
+              stream ? "set" : "null", static_cast<unsigned long>(m_wave.nSamplesPerSec),
+              m_wave.wBitsPerSample, m_wave.nChannels);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetBaseStream(IStream **stream) override {
+        if (!stream) return E_POINTER;
+        *stream = m_base;
+        if (m_base) m_base->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE BindToFile(LPCWSTR, int, const GUID *, const WAVEFORMATEX *, ULONGLONG) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Close() override {
+        if (m_base) {
+            m_base->Release();
+            m_base = nullptr;
+        }
+        return S_OK;
+    }
+
+    /** Writes the same quiet stand-in audio as SpMemoryStream into Prism's capture stream. */
+    void render_placeholder(const wchar_t *text, long sapiRate) {
+        if (!m_base) return;
+        PcmFormat format;
+        format.sampleRate = static_cast<long>(m_wave.nSamplesPerSec);
+        format.bits = static_cast<long>(m_wave.wBitsPerSample);
+        format.channels = static_cast<long>(m_wave.nChannels);
+        std::vector<unsigned char> audio;
+        append_placeholder_speech(audio, text, sapiRate, format, false);
+        if (audio.empty()) return;
+        ULONG written = 0;
+        HRESULT hr = m_base->Write(audio.data(), static_cast<ULONG>(audio.size()), &written);
+        trace("voxdeck-sapi: SpStream rendered %u bytes (hr=0x%08lX)\n",
+              static_cast<unsigned>(written), static_cast<unsigned long>(hr));
+    }
+
+private:
+    void set_pcm_format(long sampleRate, long bits, long channels) {
+        std::memset(&m_wave, 0, sizeof(m_wave));
+        m_wave.wFormatTag = WAVE_FORMAT_PCM;
+        m_wave.nChannels = static_cast<WORD>(channels);
+        m_wave.nSamplesPerSec = static_cast<DWORD>(sampleRate);
+        m_wave.wBitsPerSample = static_cast<WORD>(bits);
+        m_wave.nBlockAlign = static_cast<WORD>(channels * bits / 8);
+        m_wave.nAvgBytesPerSec = m_wave.nSamplesPerSec * m_wave.nBlockAlign;
+        m_wave.cbSize = 0;
+    }
+
+    LONG m_ref;
+    IStream *m_base;
+    GUID m_formatId;
+    WAVEFORMATEX m_wave{};
+};
+
+ISpStreamBinary *new_default_spstream() {
+    return new (std::nothrow) VoxDeckSpStream();
+}
+
+bool query_voxdeck_spstream(IUnknown *object, ISpStreamBinary **out) {
+    if (out) *out = nullptr;
+    if (!object || !out) return false;
+    void *raw = nullptr;
+    if (FAILED(object->QueryInterface(IID_VoxDeckSpStreamInternal, &raw)) || !raw) return false;
+    *out = static_cast<ISpStreamBinary *>(raw);
+    return true;
+}
+
+void render_into_spstream(ISpStreamBinary *stream, const wchar_t *text, long sapiRate) {
+    if (!stream) return;
+    void *raw = nullptr;
+    if (FAILED(stream->QueryInterface(IID_VoxDeckSpStreamInternal, &raw)) || !raw) return;
+    auto *spStream = static_cast<VoxDeckSpStream *>(static_cast<ISpStreamBinary *>(raw));
+    spStream->render_placeholder(text, sapiRate);
+    spStream->Release();
 }
 
 /**
@@ -1503,7 +2220,9 @@ IUnknown *new_voice_enum(ULONG position) { return new (std::nothrow) VoxDeckVoic
 template <typename Product>
 class VoxDeckClassFactory final : public IClassFactory {
 public:
-    VoxDeckClassFactory() : m_ref(1) { InterlockedIncrement(&g_moduleRefs); }
+    explicit VoxDeckClassFactory(const char *name = "object") : m_ref(1), m_name(name) {
+        InterlockedIncrement(&g_moduleRefs);
+    }
     ~VoxDeckClassFactory() { InterlockedDecrement(&g_moduleRefs); }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
@@ -1523,12 +2242,15 @@ public:
         return r;
     }
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown *outer, REFIID riid, void **ppv) override {
+        trace("voxdeck-sapi: CreateInstance %s called\n", m_name);
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (outer) return CLASS_E_NOAGGREGATION;
-        auto *object = new Product();
+        auto *object = new (std::nothrow) Product();
+        if (!object) return E_OUTOFMEMORY;
         HRESULT hr = object->QueryInterface(riid, ppv);
         object->Release();
+        trace("voxdeck-sapi: CreateInstance %s -> %s\n", m_name, SUCCEEDED(hr) ? "S_OK" : "failed");
         return hr;
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override {
@@ -1539,6 +2261,7 @@ public:
 
 private:
     LONG m_ref;
+    const char *m_name;
 };
 
 } // namespace
@@ -1567,17 +2290,31 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
 __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
+    const char *className = nullptr;
     IClassFactory *factory = nullptr;
     if (IsEqualCLSID(rclsid, CLSID_SpVoice_Local)) {
-        factory = new VoxDeckClassFactory<VoxDeckSpVoice>();
+        className = "SpVoice";
+        factory = new (std::nothrow) VoxDeckClassFactory<VoxDeckSpVoice>("SpVoice");
     } else if (IsEqualCLSID(rclsid, CLSID_SpMemoryStream_Local)) {
-        factory = new VoxDeckClassFactory<VoxDeckSpMemoryStream>();
+        className = "SpMemoryStream";
+        factory = new (std::nothrow) VoxDeckClassFactory<VoxDeckSpMemoryStream>("SpMemoryStream");
+    } else if (IsEqualCLSID(rclsid, CLSID_SpObjectTokenCategory_Local)) {
+        className = "SpObjectTokenCategory";
+        factory = new (std::nothrow) VoxDeckClassFactory<VoxDeckTokenCategory>("SpObjectTokenCategory");
+    } else if (IsEqualCLSID(rclsid, CLSID_SpObjectToken_Local)) {
+        className = "SpObjectToken";
+        factory = new (std::nothrow) VoxDeckClassFactory<VoxDeckObjectToken>("SpObjectToken");
+    } else if (IsEqualCLSID(rclsid, CLSID_SpStream_Local)) {
+        className = "SpStream";
+        factory = new (std::nothrow) VoxDeckClassFactory<VoxDeckSpStream>("SpStream");
     }
     if (factory) {
         HRESULT hr = factory->QueryInterface(riid, ppv);
         factory->Release();
+        trace("voxdeck-sapi: DllGetClassObject %s -> %s\n", className, SUCCEEDED(hr) ? "S_OK" : "failed");
         return hr;
     }
+    trace("voxdeck-sapi: DllGetClassObject unknown CLSID -> CLASS_E_CLASSNOTAVAILABLE\n");
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 

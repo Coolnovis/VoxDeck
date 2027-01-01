@@ -179,6 +179,29 @@ class VoxDeckSpeechBridgeInjectorTest {
                     editor.getStringValue(voicesKey, "DefaultDefaultTokenId"),
                 )
                 assertEquals("VoxDeck", editor.getStringValue("Software\\Wow6432Node\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck", null))
+
+                val categoryClsid = "{A910187F-0C7A-45AC-92CC-59EDAFB77B53}"
+                val tokenClsid = "{EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}"
+                val streamClsid = "{715D9C59-4442-11D2-9605-00C04F8EE628}"
+                assertEquals(categoryClsid, editor.getStringValue("Software\\Classes\\SAPI.SpObjectTokenCategory\\CLSID", null))
+                assertEquals(tokenClsid, editor.getStringValue("Software\\Classes\\SAPI.SpObjectToken\\CLSID", null))
+                assertEquals(streamClsid, editor.getStringValue("Software\\Classes\\SAPI.SpStream\\CLSID", null))
+                assertEquals(
+                    "C:\\windows\\system32\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\CLSID\\$categoryClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$categoryClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "C:\\windows\\syswow64\\sapi.dll",
+                    editor.getStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$streamClsid\\InprocServer32", null),
+                )
+                assertEquals(
+                    "Both",
+                    editor.getStringValue("Software\\Classes\\CLSID\\$tokenClsid\\InprocServer32", "ThreadingModel"),
+                )
             }
         } finally {
             root.deleteRecursively()

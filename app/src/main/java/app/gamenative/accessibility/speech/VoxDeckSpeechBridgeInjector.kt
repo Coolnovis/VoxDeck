@@ -694,6 +694,19 @@ object VoxDeckSpeechBridgeInjector {
                     editor.setStringValue(key, null, value)
                 }
 
+                fun registerSapiComClass(progId: String, clsid: String, description: String) {
+                    setDefault("Software\\Classes\\$progId", description)
+                    setDefault("Software\\Classes\\$progId\\CLSID", clsid)
+                    setDefault("Software\\Classes\\CLSID\\$clsid", description)
+                    setDefault("Software\\Classes\\CLSID\\$clsid\\InprocServer32", "C:\\windows\\system32\\sapi.dll")
+                    editor.setStringValue("Software\\Classes\\CLSID\\$clsid\\InprocServer32", "ThreadingModel", "Both")
+                    if (isWin64) {
+                        setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$clsid", description)
+                        setDefault("Software\\Classes\\Wow6432Node\\CLSID\\$clsid\\InprocServer32", "C:\\windows\\syswow64\\sapi.dll")
+                        editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$clsid\\InprocServer32", "ThreadingModel", "Both")
+                    }
+                }
+
                 // Register CLSID_SpVoice and ProgID SAPI.SpVoice for SAPI 5 COM and VB6 CreateObject games.
                 val spVoiceClsid = "{96749377-3391-11D2-9EE3-00C04F797396}"
                 setDefault("Software\\Classes\\SAPI.SpVoice", "VoxDeck SpVoice")
@@ -723,10 +736,19 @@ object VoxDeckSpeechBridgeInjector {
                     editor.setStringValue("Software\\Classes\\Wow6432Node\\CLSID\\$spMemoryStreamClsid\\InprocServer32", "ThreadingModel", "Both")
                 }
 
-                // Prism enumerates voices through Wine's builtin SpObjectTokenCategory before
-                // it calls the SpVoice implementation above. Register one VoxDeck token so the
-                // enumeration succeeds and Prism selects it; the bridge accepts SetVoice and
-                // still sends Speak text to the screen reader.
+                // Register the SAPI DDK token/category/stream classes too, so Prism's SAPI
+                // backend creates them from VoxDeck's native sapi.dll instead of Wine's
+                // builtin SpObjectTokenCategory/SpStream.
+                val spObjectTokenCategoryClsid = "{A910187F-0C7A-45AC-92CC-59EDAFB77B53}"
+                val spObjectTokenClsid = "{EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}"
+                val spStreamClsid = "{715D9C59-4442-11D2-9605-00C04F8EE628}"
+                registerSapiComClass("SAPI.SpObjectTokenCategory", spObjectTokenCategoryClsid, "VoxDeck SpObjectTokenCategory")
+                registerSapiComClass("SAPI.SpObjectToken", spObjectTokenClsid, "VoxDeck SpObjectToken")
+                registerSapiComClass("SAPI.SpStream", spStreamClsid, "VoxDeck SpStream")
+
+                // Prism enumerates voices through SpObjectTokenCategory before it calls
+                // SpVoice. VoxDeck's native category returns this VoxDeck token; keep the
+                // registry entry too so fallback paths see the same voice.
                 val tokenId = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\VoxDeck"
                 fun registerVoiceToken(root: String) {
                     val voicesKey = "$root\\Microsoft\\Speech\\Voices"
