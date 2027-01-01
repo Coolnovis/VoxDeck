@@ -59,9 +59,22 @@ data class JvpaRomSpec(
 object JvpaRomSpecs {
     private val megaDriveExtensions = setOf("gen", "md", "bin", "smd")
     private val snesExtensions = setOf("sfc", "smc")
+    private val ps1Extensions = setOf("bin", "cue", "img", "iso", "pbp", "chd", "m3u")
+    private val ps2Extensions = setOf("iso", "chd", "bin", "cue", "cso", "gz")
 
     val all: List<JvpaRomSpec> = listOf(
-        // dat/games/sor1/manifest.lua; sor1.lua loads rom\Streets of Rage (World) (Rev A).gen.
+        // dat/games/{sor1,sor2}/manifest.lua in Streets of Rage Collection (ships roms/).
+        JvpaRomSpec(
+            gameId = "sor",
+            romSubdirs = listOf("roms"),
+            mode = JvpaRomMode.COLLECTION,
+            knownRoms = listOf(
+                JvpaKnownRom("4052E845", "Streets of Rage (World) (Rev A).gen"),
+                JvpaKnownRom("E01FA526", "Streets of Rage 2 (USA).md"),
+            ),
+            extensions = megaDriveExtensions,
+        ),
+        // Legacy standalone Streets of Rage packages (replaced upstream by `sor`).
         JvpaRomSpec(
             gameId = "sor1",
             romSubdirs = listOf("rom"),
@@ -69,7 +82,6 @@ object JvpaRomSpecs {
             knownRoms = listOf(JvpaKnownRom("4052E845", "Streets of Rage (World) (Rev A).gen")),
             extensions = megaDriveExtensions,
         ),
-        // dat/games/sor2/manifest.lua.
         JvpaRomSpec(
             gameId = "sor2",
             romSubdirs = listOf("rom"),
@@ -125,8 +137,8 @@ object JvpaRomSpecs {
                 "nds" to "roms/nds",
             ),
         ),
-        // Disc images are identified by serial at runtime (Final Fantasy I is
-        // ULES-00986), while Final Fantasy V & VI Advance use GBA ROM dumps;
+        // Disc images are identified by serial at runtime (PSP FF I–IV, PS1 FF VII–IX,
+        // PS2 FF X), while Final Fantasy V & VI Advance use GBA ROM dumps;
         // the collection accepts several games/discs side by side.
         JvpaRomSpec(
             gameId = "ffcollection",
@@ -136,9 +148,10 @@ object JvpaRomSpecs {
                 JvpaKnownRom("7197117E", "Final Fantasy V Advance (Europe) (En,Fr,De,Es,It).gba"),
                 JvpaKnownRom("D15DEBA5", "Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba"),
             ),
-            extensions = setOf("iso", "cso", "bin", "cue", "img", "pbp", "chd", "m3u", "gba"),
+            extensions = setOf("iso", "cso", "bin", "cue", "img", "pbp", "chd", "m3u", "gz", "gba"),
         ),
-        // dat/games/{sb1,sb2,hd}/manifest.lua in the Dragon Ball Collection package.
+        // dat/games/{sb1,sb2,hd,fb}/manifest.lua in the Dragon Ball Collection package:
+        // SNES Super Butouden 1/2 & Hyper Dimension (by CRC32) + PS1 Final Bout (by serial).
         JvpaRomSpec(
             gameId = "dragonball",
             romSubdirs = listOf("roms"),
@@ -148,14 +161,35 @@ object JvpaRomSpecs {
                 JvpaKnownRom("A5E37609", "Dragon Ball Z - Super Butouden 2 (Japan).sfc"),
                 JvpaKnownRom("F4AB1557", "Dragon Ball Z - Hyper Dimension (Japan).sfc"),
             ),
-            extensions = snesExtensions,
+            extensions = snesExtensions + ps1Extensions,
         ),
         // dat/games/{tk2,tk3}/manifest.lua in the Tekken Collection package (ships roms/).
         JvpaRomSpec(
             gameId = "tekken",
             romSubdirs = listOf("roms"),
             mode = JvpaRomMode.ANY,
-            extensions = setOf("bin", "cue", "img", "iso", "pbp", "chd", "m3u"),
+            extensions = ps1Extensions,
+        ),
+        // dat/games/emi/manifest.lua in Monkey Island Collection (PS2 SLES-50226, ships roms/).
+        JvpaRomSpec(
+            gameId = "monkey",
+            romSubdirs = listOf("roms"),
+            mode = JvpaRomMode.ANY,
+            extensions = ps2Extensions,
+        ),
+        // dat/games/r2r2/manifest.lua in Ready 2 Rumble (PS2 SLUS-20054, ships roms/).
+        JvpaRomSpec(
+            gameId = "r2r",
+            romSubdirs = listOf("roms"),
+            mode = JvpaRomMode.ANY,
+            extensions = ps2Extensions,
+        ),
+        // dat/games/dra/manifest.lua in Digimon Collection (PS1 SLUS-01404, ships roms/).
+        JvpaRomSpec(
+            gameId = "digimon",
+            romSubdirs = listOf("roms"),
+            mode = JvpaRomMode.ANY,
+            extensions = ps1Extensions,
         ),
     )
 
@@ -271,7 +305,11 @@ object JvpaRom {
             }
             JvpaRomMode.COLLECTION -> {
                 targetName = known?.canonicalName ?: sourceName
-                recognized = known != null
+                val ext = sourceName.substringAfterLast('.', "").lowercase()
+                val crcTrackedForExt = spec.knownRoms.any {
+                    it.canonicalName.substringAfterLast('.', "").lowercase() == ext
+                }
+                recognized = known != null || !crcTrackedForExt
             }
             JvpaRomMode.ANY -> {
                 targetName = known?.canonicalName ?: sourceName

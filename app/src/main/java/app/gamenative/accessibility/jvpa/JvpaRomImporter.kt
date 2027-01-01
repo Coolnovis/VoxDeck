@@ -52,11 +52,15 @@ object JvpaRomImporter {
         val specsByGame = installed.mapNotNull { recipe ->
             JvpaRomSpecs.forGame(recipe.id)?.let { recipe to it }
         }
-        if (specsByGame.isEmpty()) {
-            return@withContext "The installed JVPA games do not use ROM files."
+        val biosSpecsByGame = installed.mapNotNull { recipe ->
+            JvpaBiosSpecs.forGame(recipe.id)?.let { recipe to it }
+        }
+        if (specsByGame.isEmpty() && biosSpecsByGame.isEmpty()) {
+            return@withContext "The installed JVPA games do not use ROM or BIOS files."
         }
         val specs = specsByGame.map { it.second }
         val placed = mutableListOf<String>()
+        val placedBios = mutableListOf<String>()
         var skipped = 0
         try {
             val treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -72,11 +76,45 @@ object JvpaRomImporter {
                     val name = cursor.getString(1) ?: continue
                     val mimeType = cursor.getString(2)
                     if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+
+                    // Check for PS1 / PS2 BIOS files first (so e.g. scph5501.bin in a ROM folder
+                    // goes into system/ instead of being skipped as an ambiguous .bin).
+                    if (biosSpecsByGame.isNotEmpty() && isBiosCandidateName(name)) {
+                        val allConsoles = biosSpecsByGame.flatMapTo(HashSet()) { it.second.consoles }
+                        val biosExtracted = runCatching {
+                            JvpaBios.extractBiosBytes(name, allConsoles) {
+                                context.contentResolver.openInputStream(documentUri)
+                                    ?: throw IOException("Unreadable BIOS")
+                            }
+                        }.getOrNull()
+                        val classified = biosExtracted?.let { (entryName, bytes) ->
+                            JvpaBios.classifyBiosPayload(entryName, bytes, allConsoles)?.let { c ->
+                                if (c.third) Triple(entryName, bytes, c) else null
+                            }
+                        }
+                        if (classified != null) {
+                            val (entryName, bytes, info) = classified
+                            var copiedAny = false
+                            for ((recipe, biosSpec) in biosSpecsByGame) {
+                                if (info.first !in biosSpec.consoles) continue
+                                val gameFolder = JvpaRom.gameFolder(JvpaInstaller.gameInstallDir(context, recipe), recipe)
+                                val res = JvpaBios.placeBios(biosSpec, gameFolder, entryName) {
+                                    java.io.ByteArrayInputStream(bytes)
+                                }
+                                if (res is JvpaBiosPlacement.Placed) copiedAny = true
+                            }
+                            if (copiedAny) {
+                                placedBios += "${info.first.label} BIOS (${info.second})"
+                                continue
+                            }
+                        }
+                    }
+
                     if (specs.none { it.acceptsExtension(name) }) {
                         skipped++
                         continue
                     }
-                    val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                     val crc = try {
                         context.contentResolver.openInputStream(documentUri)?.use { JvpaRom.crc32Hex(it) }
                     } catch (e: Exception) {
@@ -106,21 +144,36 @@ object JvpaRomImporter {
             return@withContext "That folder could not be read. Pick the folder that holds your ROM files."
         }
         buildString {
-            if (placed.isEmpty()) {
-                append("No ROMs in that folder matched an installed JVPA game.")
+            if (placed.isEmpty() && placedBios.isEmpty()) {
+                append("No ROMs or BIOS files in that folder matched an installed JVPA game.")
             } else {
-                append("Imported ${placed.size} ROM")
-                if (placed.size != 1) append('s')
-                append(": ")
-                append(placed.joinToString("; "))
-                append('.')
+                if (placed.isNotEmpty()) {
+                    append("Imported ${placed.size} ROM")
+                    if (placed.size != 1) append('s')
+                    append(": ")
+                    append(placed.joinToString("; "))
+                    append('.')
+                }
+                if (placedBios.isNotEmpty()) {
+                    if (isNotEmpty()) append(' ')
+                    append("Imported ")
+                    append(placedBios.joinToString(", "))
+                    append('.')
+                }
             }
             if (skipped > 0) {
                 append(" $skipped file")
                 if (skipped != 1) append('s')
-                append(" skipped — use a game's Import ROM button for those.")
+                append(" skipped — use a game's Import ROM or Import BIOS button for those.")
             }
         }
+    }
+
+    private fun isBiosCandidateName(name: String): Boolean {
+        val lower = name.lowercase()
+        val ext = lower.substringAfterLast('.', "")
+        return ext in setOf("bin", "rom", "rom0", "nvm", "mec") ||
+            (ext == "zip" && (lower.contains("bios") || lower.contains("scph")))
     }
 
     private fun messageFor(recipe: AudiogameRecipe, placement: JvpaRomPlacement): String =

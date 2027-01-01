@@ -152,6 +152,18 @@ object VoxDeckGameControlsCatalog {
         buildMap {
             // ── JVPA Games (9 packages) ───────────────────────────────────────
             put(
+                "sor",
+                jvpaProfile(
+                    title = "Streets of Rage Collection",
+                    summary = "Streets of Rage 1 & 2 (Mega Drive / Genesis) beat-'em-ups with JVPA sound radars, voice cues, and sound tutorial.",
+                    extraKeys = listOf(
+                        VoxDeckHelpEntry("Z / X / C", "Mega Drive A (Punch/Attack), B (Jump), C (Special) in JVPA RetroArch."),
+                        VoxDeckHelpEntry("Ctrl + T", "Open the Streets of Rage sound tutorial."),
+                    ),
+                    tip = "Import your Streets of Rage 1 (.gen) and Streets of Rage 2 (.md) ROMs via Import ROM into roms/.",
+                ),
+            )
+            put(
                 "sor1",
                 jvpaProfile(
                     title = "Streets of Rage",
@@ -230,7 +242,7 @@ object VoxDeckGameControlsCatalog {
                 "ffcollection",
                 jvpaProfile(
                     title = "Final Fantasy Collection",
-                    summary = "Final Fantasy I–IX across PSP, GBA, and PS1 with JVPA radar, pathfinding, and audio description.",
+                    summary = "Final Fantasy I–X across PSP, GBA, PS1, and PS2 with JVPA radar, pathfinding, and audio description.",
                     extraKeys = listOf(
                         VoxDeckHelpEntry("P", "JVPA pathfinding/radar hotkey (leads toward destinations/objectives where supported)."),
                         VoxDeckHelpEntry("X / Z", "Confirm (A / Cross) and Cancel (B / Circle)."),
@@ -240,30 +252,66 @@ object VoxDeckGameControlsCatalog {
                         VoxDeckHelpEntry("3-finger swipe Right (planned preset)", "P (JVPA pathfinding / radar)."),
                         VoxDeckHelpEntry("1-finger tap / double tap (planned preset)", "Confirm (X) / Cancel (Z)."),
                     ),
-                    tip = "Supports PSP (.iso/.cso/.pbp), GBA (.gba for FF V & VI Advance), and PS1 (.bin/.cue/.chd/.m3u) images via Import ROM.",
+                    tip = "Supports PSP (.iso/.cso/.pbp), GBA (.gba for FF V & VI Advance), PS1 (.bin/.cue/.chd/.m3u), and PS2 (.iso/.chd for FF X) via Import ROM.",
                 ),
             )
             put(
                 "dragonball",
                 jvpaProfile(
                     title = "Dragon Ball Collection",
-                    summary = "SNES Dragon Ball Z fighting games with JVPA translated story narration and fight audio.",
+                    summary = "SNES Dragon Ball Z (Super Butōden 1 & 2, Hyper Dimension) and PS1 Dragon Ball: Final Bout with JVPA translated story narration and spatial fight audio.",
                     extraKeys = listOf(
-                        VoxDeckHelpEntry("Z / X / A / S / Q / W", "SNES face and shoulder buttons in RetroArch for attacks, ki blasts, and dashing."),
+                        VoxDeckHelpEntry("Z / X / A / S / Q / W", "SNES / PS1 face and shoulder buttons in RetroArch for attacks, ki blasts, and dashing."),
                     ),
-                    tip = "Import the Japanese Super Butouden / Hyper Dimension .sfc ROM(s) via Import ROM.",
+                    tip = "Import Japanese Super Butouden / Hyper Dimension .sfc ROMs and/or PS1 Final Bout (.bin/.cue/.chd/.iso) via Import ROM.",
                 ),
             )
             put(
                 "tekken",
                 jvpaProfile(
                     title = "Tekken Collection",
-                    summary = "Tekken 2 & Tekken 3 (PS1 USA) with JVPA spatial fight sounds, move list speech, and described movies.",
+                    summary = "Tekken 2 & Tekken 3 (PS1 USA) with JVPA spatial fight sounds, move list speech, Tekken Force sound radar, and described movies.",
                     extraKeys = listOf(
                         VoxDeckHelpEntry("Z / X / A / S", "PS1 Cross, Circle, Square, Triangle punch/kick face buttons in RetroArch."),
                         VoxDeckHelpEntry("Q / W", "PS1 L1 / R1 shoulder throws and tag/sidestep bindings."),
                     ),
                     tip = "Place or import your USA PS1 Tekken 2 (SLUS-00213) and Tekken 3 (SLUS-00402) disc images into roms/.",
+                ),
+            )
+            put(
+                "monkey",
+                jvpaProfile(
+                    title = "Monkey Island Collection",
+                    summary = "Escape from Monkey Island (PS2 French) adventure with JVPA screen reader speech, footsteps, and place descriptions.",
+                    extraKeys = listOf(
+                        VoxDeckHelpEntry("D", "Speak the name and description of the current place."),
+                        VoxDeckHelpEntry("Z / X / A / S", "PS2 Cross, Circle, Square, Triangle actions in RetroArch."),
+                    ),
+                    tip = "Requires the updated JVPA RetroArch (controller stick support). Import your PS2 disc (.iso/.chd) into roms/ and BIOS via the launcher.",
+                ),
+            )
+            put(
+                "r2r",
+                jvpaProfile(
+                    title = "Ready 2 Rumble",
+                    summary = "Ready 2 Rumble Boxing: Round 2 (PS2 USA) with JVPA menu/boxer speech, spatial punches, and described movies.",
+                    extraKeys = listOf(
+                        VoxDeckHelpEntry("Z / X / A / S", "PS2 Cross, Circle, Square, Triangle punches and taunt in RetroArch."),
+                        VoxDeckHelpEntry("Q / W", "PS2 L1 / R1 guard and dodge bindings."),
+                    ),
+                    tip = "Import your USA PS2 Ready 2 Rumble Round 2 disc (.iso/.chd) into roms/ and PS2 BIOS via the launcher.",
+                ),
+            )
+            put(
+                "digimon",
+                jvpaProfile(
+                    title = "Digimon Collection",
+                    summary = "Digimon Rumble Arena (PS1 USA) arena fighter with JVPA spatial opponent/platform/item audio cues and spoken health/gauge.",
+                    extraKeys = listOf(
+                        VoxDeckHelpEntry("Z / X / A / S", "PS1 Cross, Circle, Square, Triangle attacks, jump, and special moves in RetroArch."),
+                        VoxDeckHelpEntry("Q / W", "PS1 L1 / R1 guard and digivolution bindings."),
+                    ),
+                    tip = "Import your USA PS1 Digimon Rumble Arena disc (.bin/.cue/.chd/.iso) into roms/ and PS1 BIOS via the launcher.",
                 ),
             )
 

@@ -65,8 +65,9 @@ class JvpaCatalogTest {
         val ids = AudiogameCatalog.parseJson(loadBundledAsset()).map { it.id }.toSet()
         assertEquals(
             setOf(
-                "sor1", "sor2", "brucelee", "fireemblem",
-                "pokemon", "sf2turbo", "ffcollection", "dragonball",
+                "sor", "brucelee", "fireemblem", "pokemon",
+                "sf2turbo", "ffcollection", "dragonball", "tekken",
+                "monkey", "r2r", "digimon",
             ),
             ids,
         )
@@ -74,35 +75,48 @@ class JvpaCatalogTest {
 
     @Test
     fun liveFixtureConvertsToTheBundledGameSet() {
-        val converted = JvpaCatalog.parseLiveCatalogue(loadLiveFixture())
+        val convertedJson = JvpaCatalogConverter.convert(loadLiveFixture())
+        val converted = AudiogameCatalog.parseJson(convertedJson)
         val bundledIds = AudiogameCatalog.parseJson(loadBundledAsset()).map { it.id }.toSet()
         assertEquals(bundledIds, converted.map { it.id }.toSet())
 
-        val sor1 = converted.first { it.id == "sor1" }
+        val sor = converted.first { it.id == "sor" }
         assertEquals(
-            "https://jeuxvideopouraveugles.fr/partage/JVPAGames/jeux/street%20of%20rage.zip",
-            sor1.downloads[0],
+            "https://jeuxvideopouraveugles.fr/partage/JVPAGames/jeux/Streets%20of%20Rage%20Collection.zip",
+            sor.downloads[0],
         )
         assertEquals(
             "https://jeuxvideopouraveugles.fr/partage/JVPAGames/emulateurs/RetroArch.zip",
-            sor1.downloads[1],
+            sor.downloads[1],
         )
-        assertEquals("street of rage/Street_of_rage.exe", sor1.launcherExe)
-        assertTrue(sor1.notes.contains("JVPA packages ship without game ROMs"))
-        assertTrue(sor1.notes.contains("Latest from JVPA:"))
+        assertEquals("Streets of Rage Collection/Streets_of_Rage_Collection.exe", sor.launcherExe)
+        assertTrue(sor.notes.contains("JVPA packages ship without game ROMs"))
+        assertTrue(sor.notes.contains("Latest from JVPA:"))
 
         // Every converted game depends only on its own zip plus RetroArch.
         for (game in converted) {
             assertEquals("${game.id} should have game zip + RetroArch", 2, game.downloads.size)
             assertTrue(game.downloads[1].endsWith("emulateurs/RetroArch.zip"))
         }
+
+        // Upstream conserver patterns and RetroArch metadata are preserved for the updater.
+        val conserver = JvpaCatalog.parseConserverPatterns(convertedJson)
+        assertTrue("conserver should include pilote_son.cfg", "pilote_son.cfg" in conserver)
+        assertTrue("conserver should include roms/", "roms/" in conserver)
+        assertTrue("conserver should include saves/", "saves/" in conserver)
+        val retroInfo = JvpaCatalog.parseRetroArchInfo(convertedJson)
+        assertEquals(
+            "https://jeuxvideopouraveugles.fr/partage/JVPAGames/emulateurs/RetroArch.zip",
+            retroInfo.url,
+        )
+        assertTrue("retroarchNotes should not be blank", retroInfo.notes.isNotBlank())
     }
 
     @Test
     fun converterStripsUtf8Bom() {
         val withBom = "\uFEFF" + loadLiveFixture()
         val converted = JvpaCatalog.parseLiveCatalogue(withBom)
-        assertEquals(8, converted.size)
+        assertEquals(11, converted.size)
     }
 
     @Test
@@ -124,7 +138,7 @@ class JvpaCatalogTest {
             cacheFile.writeText(JvpaCatalogConverter.convert(loadLiveFixture()), Charsets.UTF_8)
             val fromCache = JvpaCatalog.readCacheFile(cacheFile)
             assertNotNull(fromCache)
-            assertEquals(8, fromCache!!.size)
+            assertEquals(11, fromCache!!.size)
 
             cacheFile.writeText("{corrupt", Charsets.UTF_8)
             assertNull("A corrupt cache must fall back, not crash", JvpaCatalog.readCacheFile(cacheFile))
