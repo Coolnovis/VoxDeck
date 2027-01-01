@@ -226,10 +226,38 @@ object MaliVenus {
      * overrides this with [gamescopeGuestEnv].
      */
     @JvmStatic
-    fun applyGamescopeSessionEnv(envVars: EnvVars) {
+    fun applyGamescopeSessionEnv(envVars: EnvVars, bcnEmulation: String = "auto") {
         envVars.put(MaliCompatLayer.ENABLE_ENV, "0")
         envVars.put("DD_VENUS", "0")
-        VenusTrace.log("env split: DROIDDECK_MALI_COMPAT=0 DD_VENUS=0 in session; Venus env is guest-only")
+        // Keep the wrapper's libbcn_layer.so unloaded from both gamescope and the Wine guest:
+        // its exit-time static mutex destructor crashes gamescope, and the guest uses the Venus
+        // ICD plus DroidDeck's compat layer. The wrapper-gamenative wrapper (loaded by the
+        // gamescope ICD shim on this stack) emulates BC textures itself; wrapper-gamenative-20261120
+        // carries GameNative/mesa PR #31/#32 (BCn emulation without the layer). WRAPPER_EMULATE_BCN
+        // follows the container's bcnEmulation setting (auto = 3 probes native formats and
+        // emulates the rest, full = 2 emulates every BC format). The 20261120 wrapper picks its
+        // GPU BCn path automatically after a self-test (WRAPPER_BCN_FORCE_CPU=1 forces CPU; it
+        // does not read WRAPPER_BCN_GPU), reads WRAPPER_USE_BCN_CACHE and WRAPPER_ASTC_BLOCK
+        // ("4x4" default, "8x8" low quality), and keeps the layer off when DISABLE_BCN_COMPUTE
+        // is already set.
+        envVars.remove("ENABLE_BCN_COMPUTE")
+        envVars.remove("BCN_COMPUTE_AUTO")
+        envVars.put("DISABLE_BCN_COMPUTE", "1")
+        envVars.put(
+            "WRAPPER_EMULATE_BCN",
+            when (bcnEmulation.trim().lowercase()) {
+                "auto" -> "3"
+                "full" -> "2"
+                "none" -> "0"
+                else -> "1"
+            },
+        )
+        envVars.put("WRAPPER_USE_BCN_CACHE", "1")
+        envVars.put("WRAPPER_ASTC_BLOCK", "4x4")
+        VenusTrace.log(
+            "env split: DROIDDECK_MALI_COMPAT=0 DD_VENUS=0, DISABLE_BCN_COMPUTE=1, " +
+                "WRAPPER_EMULATE_BCN=${envVars.get("WRAPPER_EMULATE_BCN")} in session; Venus env is guest-only",
+        )
     }
 
     /**

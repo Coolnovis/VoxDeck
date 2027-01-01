@@ -134,6 +134,7 @@ class MaliVenusTest {
         assertFalse(x11.contains("MESA_VK_WSI_DEBUG=sw"))
         assertTrue(x11.contains("VK_ICD_FILENAMES=/data/venus/virtio_icd.json"))
         assertTrue(x11.contains("DROIDDECK_MALI_COMPAT=1"))
+        assertFalse(x11.contains("DISABLE_BCN_COMPUTE=1"))
         assertTrue(x11.contains("VN_DEBUG=vtest"))
 
         val gamescope = VenusComponent.guestEnv(dir, "/data/venus/vtest.sock", gamescope = true)
@@ -142,6 +143,37 @@ class MaliVenusTest {
         assertTrue(gamescope.contains("VK_ICD_FILENAMES=/data/venus/virtio_icd.json"))
         assertTrue(gamescope.contains("VN_DEBUG=vtest"))
         assertTrue(gamescope.contains("VTEST_SOCKET_NAME=/data/venus/vtest.sock"))
+        assertFalse(gamescope.contains("DISABLE_BCN_COMPUTE=1"))
+    }
+
+    @Test
+    fun `mali gamescope venus session keeps the bcn layer off and uses wrapper bcn emulation`() {
+        val envVars = com.winlator.core.envvars.EnvVars()
+        envVars.put("ENABLE_BCN_COMPUTE", "1")
+        envVars.put("BCN_COMPUTE_AUTO", "0")
+        envVars.put("WRAPPER_EMULATE_BCN", "0")
+        envVars.put("WRAPPER_USE_BCN_CACHE", "0")
+        MaliVenus.applyGamescopeSessionEnv(envVars, "auto")
+        assertFalse(envVars.has("ENABLE_BCN_COMPUTE"))
+        assertFalse(envVars.has("BCN_COMPUTE_AUTO"))
+        assertEquals("1", envVars.get("DISABLE_BCN_COMPUTE"))
+        assertEquals("0", envVars.get("DROIDDECK_MALI_COMPAT"))
+        assertEquals("0", envVars.get("DD_VENUS"))
+        assertEquals("3", envVars.get("WRAPPER_EMULATE_BCN"))
+        assertEquals("1", envVars.get("WRAPPER_USE_BCN_CACHE"))
+        assertEquals("4x4", envVars.get("WRAPPER_ASTC_BLOCK"))
+
+        // The other bcnEmulation choices keep GameNative's mapping: full = 2, none = 0,
+        // partial = 1.
+        val full = com.winlator.core.envvars.EnvVars()
+        MaliVenus.applyGamescopeSessionEnv(full, "full")
+        assertEquals("2", full.get("WRAPPER_EMULATE_BCN"))
+        val none = com.winlator.core.envvars.EnvVars()
+        MaliVenus.applyGamescopeSessionEnv(none, "none")
+        assertEquals("0", none.get("WRAPPER_EMULATE_BCN"))
+        val partial = com.winlator.core.envvars.EnvVars()
+        MaliVenus.applyGamescopeSessionEnv(partial, "partial")
+        assertEquals("1", partial.get("WRAPPER_EMULATE_BCN"))
     }
 
     @Test

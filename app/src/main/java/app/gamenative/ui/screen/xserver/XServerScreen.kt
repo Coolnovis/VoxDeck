@@ -5292,7 +5292,10 @@ private fun setupXEnvironment(
     if (maliVenusActive && sessionDisplay == SessionDisplay.GAMESCOPE) {
         // Split ICD: gamescope and Xwayland stay on the normal Mali gamescope stack (the gamescope
         // ICD shim + gndrm set by applyGamescopeEnv); only the Wine/game command gets the Venus env.
-        MaliVenus.applyGamescopeSessionEnv(envVars)
+        val bcnEmulation =
+            KeyValueSet(container?.getGraphicsDriverConfig() ?: Container.DEFAULT_GRAPHICSDRIVERCONFIG)
+                .get("bcnEmulation", "auto") ?: "auto"
+        MaliVenus.applyGamescopeSessionEnv(envVars, bcnEmulation)
         (guestProgramLauncherComponent as? BionicProgramLauncherComponent)
             ?.setGamescopeGuestEnv(MaliVenus.gamescopeGuestEnv(context))
     } else if (maliVenusActive) {
